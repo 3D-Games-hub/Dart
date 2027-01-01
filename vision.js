@@ -368,7 +368,9 @@
     return { x, y, len: e[1] - t0, tipWidth: w[w.length >> 1], ox, oy, co, si, area: comp.area };
   }
 
-  function detect(ref, cur, foot, max = 3, given, old, empty) {
+  // Zeigt der Strich vom Board weg, wie es ein steckender Dart aus Sicht der Kamera tun muss?
+  const outward = (d, foot) => { const x = d.x - foot.x, y = d.y - foot.y; return d.co * x + d.si * y > Math.hypot(x, y) * .97; };
+  function detect(ref, cur, foot, max = 3, given, old, empty, like) {
     const { D, area } = given || diff(ref, cur), all = [];
     for (const c of components(D, 30).slice(0, 5)) {
       if (c.area < 110) break;
@@ -376,18 +378,30 @@
       // Wackelt nur ein schon steckender Dart, liegt die Änderung überwiegend auf ihm
       if (old) { let hit = 0; for (const k of c.cells) if (old[(((k / C) | 0) * CELL + 2) * S + (k % C) * CELL + 2] > 30) hit++; hit /= c.cells.length; if (hit > .85 || hit > .6 && c.area < 900 || hit > .3 && c.area < 500) continue; }
       const d = findDart(D, c, foot);
-      if (d) { d.mx = c.cells.reduce((a, k) => a + (k % C), 0) / c.cells.length * 2 + 1 - 230; d.my = c.cells.reduce((a, k) => a + ((k / C) | 0), 0) / c.cells.length * 2 + 1 - 230; all.push(d); }
+      if (d) { d.mx = c.cells.reduce((a, k) => a + (k % C), 0) / c.cells.length * 2 + 1 - 230; d.my = c.cells.reduce((a, k) => a + ((k / C) | 0), 0) / c.cells.length * 2 + 1 - 230; d.cells = c.cells; all.push(d); }
     }
     // Barrel und Flight können als getrennte Flecken erscheinen: was hinter einer Spitze auf derselben Achse liegt, gehört dazu
-    const good = all.filter(d => d.len >= 32 && d.tipWidth <= 22);
+    const good = all.filter(d => d.len >= 32 && (d.tipWidth <= 22 || like && d.area > d.len * 18));
     for (const a of good) for (const b of all) if (a !== b && !a.gone && !b.gone) {
       const x = b.mx - a.x, y = b.my - a.y, t = x * a.co + y * a.si, s = Math.abs(-x * a.si + y * a.co), t2 = (b.x - a.x) * a.co + (b.y - a.y) * a.si;
-      if (t > 0 && t2 > 5 && t < 240 && s < 35) { b.gone = true; a.area += b.area; a.len = Math.max(a.len, t); }
+      if (t > 0 && t2 > 5 && t < 240 && s < 35) { b.gone = true; a.area += b.area; a.cells = a.cells.concat(b.cells); a.len = Math.max(a.len, t); }
     }
     const main = Math.max(0, ...good.filter(d => !d.gone).map(d => d.area));
     // Kein Dart: nur ein Strich an einer verschobenen Kante oder ein breiter Fleck wie eine Hand
-    const darts = good.filter(d => !d.gone && d.area >= main * .3 && d.area > d.len * 2.5 && d.area < d.len * 40).slice(0, max).map(d => {
+    const darts = good.filter(d => !d.gone && d.area >= main * .3 && (d.area > d.len * 2.5 || d.area > d.len * 1.6 && d.len > 60 && d.tipWidth < 6 && outward(d, foot)) && (d.area < d.len * 40 || like && d.area < like.a * 1.3)).slice(0, max).map(d => {
+      // Vordere Hälfte hinter einem anderen Dart versteckt: vom sichtbaren Flight auf die Spitze schließen. like = { h: Höhe des Dart-Endes über dem Board, a: Fläche } aus den bisherigen Würfen
+      let part = false;
+      if (like && d.area > d.len * 18) {
+        const k = like.h / foot.z, X = d.x + d.co * d.len, Y = d.y + d.si * d.len, px = X * (1 - k) + foot.x * k, py = Y * (1 - k) + foot.y * k;   // Ende des Darts auf seinen Fußpunkt zurückgerechnet
+        const L = Math.hypot(X - px, Y - py);
+        if (L > 60 && d.len < L * .75) {
+          part = true; const co = (X - px) / L, si = (Y - py) / L; let x = px, y = py, b = 1e9;   // ist neben dem vorderen Dart doch ein Stück der Spitze zu sehen?
+          for (let v = -18; v <= 18; v++) for (let u = -18; u <= 18; u++) { const i = Math.round(HALF + (py + v) * PX) * S + Math.round(HALF + (px + u) * PX); if (D[i] > 30 && !(old && old[i] > 24)) { const t = u * co + v * si, s = Math.abs(-u * si + v * co); if (s < 12 && t < b && D[i + 1] > 30 && D[i + S] > 30) { b = t; x = px + u; y = py + v; } } }
+          d = { ...d, x, y, co, si, len: L, tipWidth: 9 };
+        }
+      }
       const s = field((empty || ref).rgb, d.x, d.y);
+      if (part) return { ...d, part, code: s.code, alt: s.alt, wire: s.wire, sure: false };
       return { ...d, code: s.code, alt: s.alt, wire: s.wire, sure: s.wire > 1.6 && d.len > 45 && d.tipWidth < 14 };
     });
     return { darts, area };
@@ -399,7 +413,7 @@
   class Tracker {
     constructor(pts, w, h, lens) {
       this.H0 = this.H = fromPoints(pts); this.w = w; this.h = h; this.W = makeWarp(this.H, w, h); this.foot = cameraFoot(this.H, w, h, lens);
-      this.drift = 0; this.log = []; this.reset();
+      this.drift = 0; this.log = []; this.sizes = []; this.like = null; this.reset();
     }
     /* Bild des Board-Ausschnitts (RGBA); wird auf 64er-Raster gemittelt, damit Rauschen und Flimmern nicht als Bewegung gelten.
        true = jetzt ein volles Bild auswerten */
@@ -418,10 +432,11 @@
       this.since++;
       if (!calm) { this.calm = 0; this.moved = true; } else { this.calm++; this.wait++; }
       const need = this.moved && this.calm >= 4 || this.calm >= 4 && this.wait > 25 || this.since > (base > .03 ? 10 : 30) && this.level < Math.max(.12, base * 1.6);
+      if (!need && this.parts.length && this.moved && this.calm === 2) return 'peek';
       if (need) { this.moved = false; this.wait = this.since = 0; }
       return need;
     }
-    reset() { this.ref = this.clean = this.prev = null; this.parts = []; this.pend = null; this.count = this.blocked = this.calm = this.wait = this.since = 0; this.moved = true; this.hist = []; }
+    reset() { this.ref = this.clean = this.prev = null; this.parts = []; this.seen = []; this.n = this.n || 0; this.pend = null; this.count = this.blocked = this.calm = this.wait = this.since = 0; this.moved = true; this.hist = []; }
     /* Entzerren und an einem Vergleichsbild ausrichten */
     align(data, ref, tries) {
       let best = null;
@@ -450,21 +465,59 @@
       const p = []; for (const c of components(D, 30).slice(0, n + 1)) if (c.area >= 110) for (const k of c.cells) { const o = ((k / C) | 0) * CELL * S + (k % C) * CELL; for (const q of [S + 1, 3 * S + 2]) if (D[o + q] > 30) p.push(o + q); }
       if (p.length) this.parts.push(p);
     }
-    empty(cur) { this.ref = this.clean = prepare(cur); this.count = this.blocked = 0; this.parts = []; this.pend = null; }
-    process(data) {
+    /* Für die Kontrolle beim Ziehen: Punkte entlang des Darts. free = lag beim Einschlag frei, die Messung ist also verlässlich */
+    see(d, D, free) {
+      const px = []; for (let t = 2; t < Math.min(d.len, 60); t += .5) { const i = (Math.round(HALF + (d.y + d.si * t) * PX) * S + Math.round(HALF + (d.x + d.co * t) * PX)); if (D[i] > 30) px.push(i); }
+      if (free && !d.part && d.sure && d.len > 70 && d.area > d.len * 9) { // Maße der Darts lernen
+        const X = d.x + d.co * d.len, Y = d.y + d.si * d.len, a = Math.hypot(d.x - this.foot.x, d.y - this.foot.y), b = Math.hypot(X - this.foot.x, Y - this.foot.y), h = this.foot.z * (1 - a / b);
+        if (b > a && h > 60 && h < 220) { this.sizes.push([h, d.area]); if (this.sizes.length > 15) this.sizes.shift(); const m = k => this.sizes.map(z => z[k]).sort((p, q) => p - q)[this.sizes.length >> 1]; this.like = { h: m(0), a: m(1) }; }
+      }
+      d.id = ++this.n; this.seen.push({ id: d.id, x: d.x, y: d.y, code: d.code, px, free: free && !d.part, part: d.part });
+    }
+    /* Beim Ziehen geben die Darts den Blick auf verdeckte frei: übersehene nachtragen (add), verdeckt gemessene berichtigen (fix) */
+    late(c, cur) {
+      for (const s of this.seen) if (!s.gone && s.px.length > 8 && s.px.filter(i => c.D[i] <= 30).length > s.px.length * .66) s.gone = true;
+      if (!this.seen.some(s => s.gone) || c.area > 9000) return null;
+      const out = { add: [], fix: [] };
+      for (const d of detect(this.clean, cur, this.foot, 3, c, null, this.clean).darts) {
+        if (d.len < 50 || d.tipWidth > 12 || d.area < 300 || d.area > d.len * 26) continue;
+        const far = s => Math.hypot(s.x - d.x, s.y - d.y), same = this.seen.find(s => far(s) < 5);
+        if (same) {   // jetzt steht er allein: die neue Messung ist besser als die verdeckte
+          if (!same.gone && !same.free && !this.seen.some(s => s !== same && !s.gone && far(s) < 30)) { same.free = true; if (d.code !== same.code && d.sure) { out.fix.push({ ...d, id: same.id, was: same.code }); same.code = d.code; } }
+          continue;
+        }
+        const w = this.seen.filter(s => !s.free && !s.gone && far(s) < (s.part ? 120 : 60)).sort((a, b) => far(a) - far(b))[0];
+        if (w) { w.x = d.x; w.y = d.y; w.free = true; if (w.code !== d.code) { out.fix.push({ ...d, id: w.id, was: w.code }); w.code = d.code; } }
+        else if (this.seen.length < 3) {
+          this.see(d, c.D, true); this.count++; const p = []; for (const k of d.cells) { const o = ((k / C) | 0) * CELL * S + (k % C) * CELL; for (const q of [S + 1, 3 * S + 2]) if (c.D[o + q] > 30) p.push(o + q); } if (p.length) this.parts.push(p);
+          out.add.push(d);
+        }
+      }
+      return out.add.length || out.fix.length ? out : null;
+    }
+    /* Wie gut steht die Kamera? light = Helligkeit der hellen Felder, tilt = 1 von vorn bis 0 von der Seite, px = Bildpunkte je mm */
+    quality() {
+      const L = []; let lo = 1e9, hi = 0; for (let a = 0; a < 180; a += 6) { const p = map(this.H, ...polar(170, a)), q = map(this.H, ...polar(170, a + 180)), d = Math.hypot(p[0] - q[0], p[1] - q[1]); lo = Math.min(lo, d); hi = Math.max(hi, d); }
+      for (let a = 0; a < 360; a += 18) { const [x, y] = polar(135, a), i = (Math.round(HALF + y * PX) * S + Math.round(HALF + x * PX)) * 3, c = this.clean.rgb; L.push((c[i] + c[i + 1] + c[i + 2]) / 3); }
+      return { light: L.sort((a, b) => b - a)[5], tilt: lo / (hi || 1), px: lo / 340 };
+    }
+    empty(cur) { this.ref = this.clean = prepare(cur); this.count = this.blocked = 0; this.parts = []; this.seen = []; this.pend = null; }
+    /* peek: kurzer ruhiger Moment beim Ziehen, nur auf gezogene und verdeckte Darts schauen */
+    process(data, peek) {
       if (!this.ref) { this.H = this.H0 = tune(this.H, this.w, this.h, data); this.W = makeWarp(this.H, this.w, this.h); this.empty(warp(this.W, data)); return { type: 'ready' }; }
       if (this.count) { // Sind alle Darts gezogen? Dabei kann sich das Board etwas gedreht haben, also eigens am leeren Board ausrichten.
-        const b = this.align(data, this.clean.rgb, [this.H]), c = diff(this.clean, b.cur), gone = this.pulled(c.D);
+        const b = this.align(data, this.clean.rgb, [this.H]), c = diff(this.clean, b.cur), gone = this.pulled(c.D); this.lb = b; this.lc = c;
         const all = this.parts.flat(), back = all.length ? all.filter(i => c.D[i] <= 30).length / all.length : 0;   // Anteil der Dartflächen, auf denen wieder Board zu sehen ist
         if (c.area < 170 || back > .6 && c.area < 9000 && (gone.length === this.parts.length || c.area < 1500 && !detect(this.clean, b.cur, this.foot, 3, c, null, this.clean).darts.some(d => d.len > 45 && d.tipWidth < 16 && this.parts.some(p => !gone.includes(p) && near(p, d))))) {
           const use = () => { this.H = b.H; this.W = b.W; };
           if (c.area < 170) { use(); this.empty(b.cur); return { type: 'clear' }; }
           const old = this.pend, d = old && diff(old, b.cur), dart = (ref, df) => detect(ref, b.cur, this.foot, 3, df, null, this.clean).darts.filter(d => d.len > 45 && d.tipWidth < 16 && d.area > 300);
           const next = (ref, darts, df) => { // schon der nächste Dart: das Ziehen dazwischen war nicht zu sehen
-            use(); this.empty(ref.rgb); this.ref = prepare(b.cur); this.count = darts.length; this.remember(df.D, darts.length); return { type: 'darts', cleared: true, darts, before: ref.rgb, after: b.cur, area: df.area };
+            use(); this.empty(ref.rgb); this.ref = prepare(b.cur); this.count = darts.length; this.remember(df.D, darts.length); for (const d of darts) this.see(d, df.D, true); return { type: 'darts', cleared: true, darts, before: ref.rgb, after: b.cur, area: df.area };
           };
           const big = components(c.D, 30)[0]?.area || 0;
           if (big < 600) { use(); this.empty(b.cur); return { type: 'clear' }; }   // nur Löcher, Schatten, Kanten
+          if (peek) return { type: 'none' };
           if (d) { // der Rest war vorhin schon so: dann ist es anderes Licht und kein Dart
             if (d.area < 400) { use(); this.empty(b.cur); return { type: 'clear' }; }
             const g = d.area < 9000 ? dart(old, d) : []; if (g.length === 1) return next(old, g, d);
@@ -473,6 +526,10 @@
           return { type: 'blocked', long: false };
         }
       }
+      if (this.count) {
+        const l = this.late(this.lc, this.lb.cur); if (l) { this.H = this.lb.H; this.W = this.lb.W; this.ref = prepare(this.lb.cur); this.blocked = 0; return { type: 'removed', late: l, before: this.clean.rgb, after: this.lb.cur }; }
+      }
+      if (peek) return { type: 'none' };
       this.pend = null;
       const cur = this.take(data), df = diff(this.ref, cur);
       if (this.count) {
@@ -481,13 +538,16 @@
       }
       if (df.area < 110) { this.ref = prepare(cur); if (!this.count) this.clean = this.ref; this.blocked = 0; return { type: 'none' }; }
       if (df.area > 26000) { this.blocked++; return { type: 'blocked', long: this.blocked > 3 }; }
-      const before = this.ref.rgb, old = this.count ? diff(this.clean, this.ref.rgb).D : null, r = detect(this.ref, cur, this.foot, 3, df, old, this.clean);
+      const before = this.ref.rgb, old = this.count ? diff(this.clean, this.ref.rgb).D : null, r = detect(this.ref, cur, this.foot, 3, df, old, this.clean, old && this.like);
       if (!r.darts.length) {
         this.blocked++;
         if (df.area < 900 || this.blocked > 3 && df.area < 3000) { this.ref = prepare(cur); if (!this.count) this.clean = this.ref; this.blocked = 0; }
         return { type: 'unknown', area: df.area, long: this.blocked > 3 };
       }
+      // Wer schon zieht, wirft nicht: dann ist es eine Hand oder ein bekannter Dart
+      if (this.seen.some(s => s.gone)) return { type: 'unknown', area: df.area, long: false };
       this.blocked = 0; this.ref = prepare(cur); this.count += r.darts.length; this.remember(df.D, r.darts.length);
+      for (const d of r.darts) { let n = 0; if (old) for (const k of d.cells) if (old[(((k / C) | 0) * CELL + 2) * S + (k % C) * CELL + 2] > 30) n++; this.see(d, df.D, r.darts.length === 1 && n < 3 && !this.seen.some(s => Math.hypot(s.x - d.x, s.y - d.y) < 30)); }
       return { type: 'darts', darts: r.darts, before, after: cur, area: df.area };
     }
   }

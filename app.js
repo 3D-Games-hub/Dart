@@ -346,10 +346,10 @@ function render() {
   $('chips').innerHTML = back ? `<button class="back" data-back="1"><b>${esc(back.d.P[back.d.cur].name)}: ${back.d.open.bust ? 'Bust' : back.d.open.darts.map(E.label).join('  ')}</b><span>Ändern</span></button>` : [0, 1, 2].map(i => { const c = o.darts[i]; return `<button data-i="${i}" class="${c ? (doubt(m, o, i) ? 'un' : '') : 'empty'} ${sel === i ? 'sel' : ''}" aria-label="Dart ${i + 1}${c ? ': ' + E.label(c) + ', ändern' : ''}" ${c ? '' : 'disabled'}>${c ? E.label(c) : i + 1}</button>`; }).join('');
   $('sum').textContent = o.bust ? 'Bust' : o.sum;
   const bot = isBot(m, d); const other = !gone && !owns(m, d.cur), off = other && away(m, d.cur), skip = off && R.role === 'host'; $('play').classList.toggle('watch', other); $('next').disabled = gone || other && !skip; $('next').className = o.full ? 'hot' : '';
-  $('hint').textContent = off ? `${d.P[d.cur].name} ist nicht verbunden${skip ? '. Warten oder mit „Weiter“ überspringen' : '. Das Spiel geht weiter, sobald die Verbindung steht'}` : other ? `${d.P[d.cur].name} wirft` : sel >= 0 ? `Dart ${sel + 1} ändern: richtiges Feld antippen` : o.bust ? 'Überworfen' : o.won ? 'Leg gewonnen' : o.darts.some((c, i) => doubt(m, o, i)) ? 'Schraffierter Dart liegt am Draht. Bitte prüfen' : bot ? 'Der Bot wirft' : (d.mode ? d.text : '') + (d.hint ? (d.mode ? ': ' : '') + d.hint.map(E.label).join('  ') : '');
+  $('hint').textContent = off ? `${d.P[d.cur].name} ist nicht verbunden${skip ? '. Warten oder mit „Weiter“ überspringen' : '. Das Spiel geht weiter, sobald die Verbindung steht'}` : other ? `${d.P[d.cur].name} wirft` : sel >= 0 ? `Dart ${sel + 1} ändern: richtiges Feld antippen` : o.bust ? 'Überworfen' : o.won ? 'Leg gewonnen' : bot ? 'Der Bot wirft' : (d.mode ? d.text : '') + (d.hint ? (d.mode ? ': ' : '') + d.hint.map(E.label).join('  ') : '');
   $('hint').className = $('hint').textContent ? '' : 'dim'; if (!$('hint').textContent && !gone) $('hint').textContent = $('info').textContent;
-  const q = !gone && !other && !bot && sel < 0 && !o.bust && !o.won && asks(m, o).find(x => x[2]);
-  if (q) { $('hint').className = 'ask'; $('hint').innerHTML = `<span>Dart ${q[0] + 1}:</span><button data-i="${q[0]}" data-c="${q[1]}">${E.label(q[1])}</button><span>oder</span><button data-i="${q[0]}" data-c="${q[2]}">${E.label(q[2])}</button><span>?</span>`; }
+  const q = sel >= 0 && !other && asks(m, o).find(x => x[0] === sel && x[2]);   // wer einen Dart am Draht antippt, bekommt das Nachbarfeld angeboten
+  if (q) { $('hint').className = 'ask'; $('hint').innerHTML = `<span>Dart ${sel + 1} ändern in</span><button data-i="${sel}" data-c="${q[2]}">${E.label(q[2])}</button><span>oder Feld antippen</span>`; }
   const show = pad === 'none' && sel >= 0 ? 'keys' : pad;
   $('pad').hidden = show !== 'keys'; $('tap').hidden = show !== 'board'; $('camon').setAttribute('aria-pressed', !!stream); $('camon').textContent = stream ? 'Kamera an' : 'Kamera';
   document.querySelectorAll('#tools [data-p]').forEach(b => b.setAttribute('aria-pressed', b.dataset.p === pad)); botTick();
@@ -378,7 +378,7 @@ function botTick() {
   botT = setTimeout(() => { if (String(state.ts) !== k || !state.m) return; change(d.open.full ? E.next(m) : E.add(m, B.dart(m, m.bots[d.cur]))); }, (d.open.full ? 1600 : 900) + (m.host && m.host !== me ? 9000 : 0));
 }
 
-/* Kamera-Darts nah am Draht: stehen als m.ask im Spiel, damit auch das iPad nachfragen kann. a: [Dart, Feld, Nachbarfeld, sicher] */
+/* Kamera-Darts nah am Draht: stehen als m.ask im Spiel, damit auch das iPad sie schraffiert zeigt und das Nachbarfeld anbieten kann. a: [Dart, Feld, Nachbarfeld, sicher] */
 const FC = /^(M|[SD]B|[SDT]\d{1,2})$/, askOk = m => m.ask?.t === m.turns.length && Array.isArray(m.ask.a) ? m.ask.a.filter(Array.isArray) : [];
 const asks = (m, o) => askOk(m).filter(x => [0, 1, 2].includes(x[0]) && FC.test(x[1]) && (x[2] === null || FC.test(x[2])) && o.darts[x[0]] === x[1]);
 const doubt = (m, o, i) => asks(m, o).some(x => x[0] === i && !x[3]);
@@ -424,7 +424,7 @@ function lastTurn(m, d) {
 let autoKey = '', autoEnd = 0, autoAll = 1, autoT = 0, autoLast = 0, stuck = null;   // stuck: nach einem automatischen Wechsel stecken noch Darts im Board
 function autoTick(m, d) {
   const a = m?.auto || auto, o = d?.open, sec = !m || !a.on || hold || d.winner >= 0 || isBot(m, d) || !o.darts.length ? 0
-    : o.full || reopened ? Math.max(+a.full || 5, o.darts.some((c, i) => doubt(m, o, i)) ? 12 : 0) : +a.idle || 0;
+    : o.full || reopened ? +a.full || 5 : +a.idle || 0;
   const k = sec ? state.ts + ' ' + sec : ''; if (k === autoKey) return autoShow(); autoKey = k; clearInterval(autoT); autoAll = sec * 1000; autoLast = Date.now(); autoEnd = autoLast + autoAll; autoShow();
   if (k) autoT = setInterval(() => {
     const t = Date.now(), dt = t - autoLast; autoLast = t;
@@ -633,7 +633,7 @@ function tick() {
   const [w, h] = size();
   if (w !== calSize[0] || h !== calSize[1]) { tracker = null; cal = null; toast('Das iPhone wurde gedreht. Bitte neu ausrichten'); return openCal(); }
   busy = true;
-  try { if (tracker.motion(grab(small, crop, 320))) { const e = tracker.process(grab(full, crop, 1500).data); note(e); handle(e); } }
+  try { const go = tracker.motion(grab(small, crop, 320)); if (go) { const e = tracker.process(grab(full, crop, 1500).data, go === 'peek'); note(e); handle(e); } }
   catch (e) { camText('Fehler bei der Erkennung: ' + e.message); note({ type: 'Fehler ' + e.message }); }
   busy = false;
 }
@@ -652,23 +652,38 @@ function realign() {
   if (r.some((q, i) => Math.hypot(q[0] - b[0] - cal[i][0] + a[0], q[1] - b[1] - cal[i][1] + a[1]) > R * .3)) return false;
   const [w, h] = size(); cal = r; store.set('cal', { w, h, pts: cal, zoom: zoomNow() }); makeTracker(); focusBoard(); camText('Das iPhone ist verrutscht. Das Board wurde neu ausgerichtet.'); return true;
 }
+/* Beim Ziehen wird ein verdeckter Dart sichtbar: in der Aufnahme nachtragen oder berichtigen, auch wenn schon der Nächste dran ist */
+let thrown = [];
+function late(l) {
+  const say = [];
+  const put = (t, i, was, c) => { // i = Platz des Darts, ohne i wird angehängt
+    const m = state.m, here = m && t === m.turns.length; if (!m || t < 1 || t > m.turns.length) return false;
+    const old = E.derive({ ...m, turns: m.turns.slice(0, t) }), o = old.open; if (old.winner >= 0 || !owns(m, old.cur) || isBot(m, old) || m.online && !here) return false;
+    const D = [...o.darts]; if (i === undefined) { if (o.full || D.length >= 3 || D.length >= tracker.count) return false; i = D.length; } else if (D[i] !== was) return false;
+    D[i] = c; const n = { ...m, turns: m.turns.map((x, k) => k === t - 1 ? D.join(',') : x) };
+    if (!here) { const a = E.derive(m), b = E.derive(n), f = d => [d.cur, d.winner, d.leg, ...d.P.map(p => [p.legs, p.sets, p.out])].join(); if (a.winner >= 0 || f(a) !== f(b)) return false; }   // Spielverlauf bleibt, nur die Punkte ändern sich
+    const sk = stuck && stuck.ts === state.ts, k = sel; change(here ? settle(n, i) : n); if (!here) sel = k; if (sk) stuck.ts = state.ts; return i + 1;
+  };
+  for (const d of l.fix) { const x = thrown.find(x => x.id === d.id); if (x && put(x.t, x.i, x.code, d.code)) { say.push(`${E.label(x.code)} ist eine ${E.label(d.code)}`); x.code = d.code; } }
+  const t = thrown[thrown.length - 1]?.t; for (const d of l.add) { const i = t && put(t, undefined, '', d.code); if (i) { thrown.push({ id: d.id, t, i: i - 1, code: d.code }); marks.push(d); say.push(E.label(d.code) + ' nachgetragen'); } }
+  if (say.length) { render(); toast('Verdeckter Dart: ' + say.join(', ')); return 'Beim Ziehen gesehen: ' + say.join(', '); }
+}
 $('isempty').onclick = () => { if (!tracker || !state.m) return toast('Erst ausrichten'); handle({ type: 'clear' }); tracker.reset(); camText('Board wird neu erfasst. Kurz nichts davor halten.'); };
 function handle(e) {
   const o = () => E.derive(state.m).open;
-  if (e.type === 'ready') { stuck = null; marks = []; camText('Bereit. Wirf den ersten Dart.'); }
+  if (e.type === 'ready') { stuck = null; marks = []; { const q = tracker.quality(); camText('Bereit. Wirf den ersten Dart.' + (q.light < 70 ? ' Tipp: Es ist recht dunkel. Mehr Licht aufs Board macht die Erkennung genauer.' : q.tilt < .5 ? ' Tipp: Das iPhone steht sehr schräg. Weiter vorne sieht es die Darts besser.' : q.px < 1.1 ? ' Tipp: Das Board ist klein im Bild. Näher heran oder mehr Zoom macht die Erkennung genauer.' : '')); } }
   else if (e.type === 'darts') {
-    if (!e.cleared && stuck?.full && tracker.count > 3 && e.darts.every(d => d.sure)) { e.cleared = true; tracker.count = e.darts.length; tracker.parts = tracker.parts.slice(-1); }   // mehr als 3 Darts stecken nie: das Ziehen wurde übersehen
     if (e.cleared) { marks = []; if (stuck) stuck = null; else if (o().darts.length) nextTurn(); }
     if (stuck) { // nach dem automatischen Wechsel, aber vor dem Ziehen: gehört noch zur alten Aufnahme
       if (stuck.full || stuck.ts !== state.ts) return camText('Bitte erst die Darts ziehen. Ist das Board schon leer, tippe auf „Board ist leer“.');
       stuck = null; change({ ...state.m, turns: state.m.turns.slice(0, -1) });
     }
     const got = [];
-    for (const d of e.darts) { marks.push(d); if (dart(d.code, { ...d, before: e.before, after: e.after })) got.push(E.label(d.code) + (d.sure ? '' : ' (bitte prüfen)')); }
+    for (const d of e.darts) { marks.push(d); const { cells, ...x } = d; if (dart(d.code, { ...x, before: e.before, after: e.after })) thrown = [...thrown.slice(-8), { id: d.id, t: state.m.turns.length, i: E.derive(state.m).open.darts.length - 1, code: d.code }], got.push(E.label(d.code) + (d.sure ? '' : ' (knapp am Draht)')); }
     camText(got.length ? 'Erkannt: ' + got.join(', ') : !owns(state.m, E.derive(state.m).cur) ? 'Du bist nicht dran. Dieser Dart zählt nicht.' : isBot(state.m, E.derive(state.m)) ? 'Der Bot ist dran. Dieser Dart zählt nicht.' : 'Aufnahme ist schon voll. Darts ziehen.');
   }
   else if (e.type === 'clear') { marks = []; if (stuck) stuck = null; else if (o().darts.length) nextTurn(); if (state.m) { const d = E.derive(state.m); camText('Board leer. ' + d.P[d.cur].name + (isBot(state.m, d) ? ' ist dran.' : ' wirft.')); } }
-  else if (e.type === 'removed') camText('Darts werden gezogen.');
+  else if (e.type === 'removed') camText(e.late && late(e.late) || 'Darts werden gezogen.');
   else if (e.type === 'blocked') { if (!e.long || !realign()) camText(e.long ? 'Bild stark verändert. Steht jemand davor? Ist das iPhone verrutscht, zieh die Darts und tippe auf „Ausrichten“.' : 'Etwas verdeckt das Board.'); }
   else if (e.type === 'unknown') camText('Änderung gesehen, aber kein Dart erkannt. Notfalls über Tasten eingeben.');
   else return;
