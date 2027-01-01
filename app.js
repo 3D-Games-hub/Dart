@@ -56,6 +56,8 @@ function drawBoard([d2, d1, t2, t1, b2, b1], lit, numbers) {
   if (!lit) { let g = [d2, d1, t2, t1, b2].map(r => `<circle r="${r}"/>`).join(''); for (let i = 0; i < 20; i++) g += `<path d="M${V.polar(b2, i * 18 + 9)}L${V.polar(d2, i * 18 + 9)}"/>`; s += `<g fill="none" stroke="#c9d1cb" stroke-width="1.1">${g}</g>`; }
   return `<svg viewBox="-230 -230 460 460" aria-hidden="true">${s}</svg>`;
 }
+// Zeichen der App: vereinfachte Scheibe in den Farben der Kreidetafel, ohne Zahlen
+const logo = () => `<svg viewBox="-104 -104 208 208" aria-hidden="true">${V.ORDER.map((n, i) => { const l = i % 2, q = l ? '#e0573f' : '#f5c84b', b = l ? '#40534f' : '#eef1e6'; return wedge(100, 82, i, q) + wedge(82, 56, i, b) + wedge(56, 41, i, q) + wedge(41, 19, i, b); }).join('')}<circle r="20" fill="#1f2b2a"/><circle r="16" fill="#f5c84b"/><circle r="7.5" fill="#e0573f"/></svg>`;
 const REAL = [170, 162, 107, 99, 15.9, 6.35], BIG = [190, 160, 118, 92, 34, 16];   // BIG: breitere Ringe zum Antippen
 const GAMES = [
   { id: 'x01', group: 'Gegeneinander', name: 'X01', info: '170 bis 1001, Legs und Sätze', lit: n => n === 20, max: 8, bot: true, help: 'Vom Startwert genau auf null spielen. Wer überwirft, beginnt die nächste Aufnahme mit dem alten Rest.' },
@@ -104,6 +106,7 @@ function renderPage() {
   if (view0 === 'tips') P.innerHTML = bar('Checkout-Tipps') + `<p class="note">Vorschläge für drei Darts und Double Out. Nicht möglich sind 169, 168, 166, 165, 163, 162 und 159.</p><div class="tips">${Array.from({ length: 169 }, (_, i) => 170 - i).map(n => [n, E.checkout(n, 3, 'D')]).filter(x => x[1]).map(([n, p]) => `<div><b>${n}</b>${p.map(E.label).join('  ')}</div>`).join('')}</div>`;
 }
 function buildHome() {
+  $('logo').innerHTML = logo();
   const groups = [...new Set(GAMES.map(g => g.group))];
   $('games').innerHTML = groups.map(k => `<section><h2>${k}</h2>${GAMES.filter(g => g.group === k).map(g => `<button data-g="${g.id}">${drawBoard(BIG, g.lit)}<span><b>${g.name}</b>${g.info}</span></button>`).join('')}</section>`).join('');
   $('tabs').innerHTML = TABS.map(([v, l, d]) => `<button data-v0="${v}"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="${d}"/></svg>${l}</button>`).join('');
