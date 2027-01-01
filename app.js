@@ -17,9 +17,11 @@ let mult = 'S', sel = -1, pad = ['keys', 'board', 'none'].includes(store.get('pa
 
 /* Automatisch weiter: full = Sekunden nach voller Aufnahme, idle = Sekunden ohne neuen Dart (0 = aus) */
 let auto = { on: true, full: 5, idle: 30, ...store.get('auto', {}) }, mine = false, hold = false, reopened = false;   // mine: letzte Eingabe kam von diesem Gerät; hold: nach „Zurück“ erst wieder zählen, wenn etwas eingegeben wird
-const stepBack = m => { hold = true; change(E.undo(m)); };
+const stepBack = m => { if (!mayUndo(m)) return toast('Du kannst nur deine eigenen Darts zurücknehmen'); hold = true; change(E.undo(m)); };
 function change(m) { const old = state.m; state = { ts: Math.max(Date.now(), state.ts + 1), m }; sel = -1; mine = true; changed(old); push(); }
-function changed(old) { store.set('state', state); speak(old, state.m); render(); }
+// Stand von einem anderen Gerät übernehmen
+function take(r) { const old = state.m; state = JSON.parse(JSON.stringify(r)); sel = -1; mine = false; hold = old?.id === state.m?.id && state.m?.turns.join(',').length < old.turns.join(',').length; reopened = false; changed(old); }
+function changed(old) { store.set('state', state); roundSync(old); speak(old, state.m); render(); }
 async function push() {
   if (!db || !synced || saving) return;
   saving = true;
@@ -38,11 +40,72 @@ async function connect() {
     if (s.metadata.fromCache) return;
     clearTimeout(t); const first = !synced; synced = true; net('live');
     const r = s.exists ? s.data() : null;
-    if (r && r.ts > state.ts) { const old = state.m; state = JSON.parse(JSON.stringify(r)); sel = -1; mine = false; hold = old?.id === state.m?.id && state.m?.turns.join(',').length < old.turns.join(',').length; reopened = false; changed(old); }
+    if (r && r.ts > state.ts) { take(r); }
     else if (first && state.ts > (r ? r.ts : 0)) push();
   }, () => { clearTimeout(t); db = null; net('off'); });
   db.doc('settings/players').onSnapshot(s => { if (s.exists && Array.isArray(s.data().names)) { roster = s.data().names.map(String); store.set('roster', roster); if (view0 === 'players' && !$('t-page').contains(document.activeElement)) renderPage(); } }, () => {});
+  if (L) db.doc('round/side').onSnapshot(s => { if (s.exists && s.data().id) { side = s.data().id; store.set('side', side); render(); } });
   db.collection('games').orderBy('date', 'desc').limit(500).onSnapshot(s => { if (s.metadata.fromCache && !s.docs.length) return; history = s.docs.map(d => d.data()); store.set('history', history); renderHist(); }, () => {});
+}
+
+/* ---------- Online gegen Freunde (nur eigenständige Version) ----------
+   Ein Online-Spiel trägt m.online = {code, p: [Kennung je Spieler]}. Jede Seite gibt nur für ihre eigenen Spieler ein.
+   side = Kennung dieser Seite; das gekoppelte iPad übernimmt sie vom iPhone und darf deshalb dasselbe. */
+const R = L?.round; let side = store.get('side', me), gone = store.get('left', ''), offer = null, echo = 0;   // gone = verlassenes Spiel, offer = Spiel, in das man einsteigen kann
+const owns = (m, i) => !m.online || m.online.p[i] === side;
+const roomOf = (m, i) => R?.active && m.online?.code === R.code ? R.room.find(p => p.id === m.online.p[i]) : null;
+const away = (m, i) => !owns(m, i) && roomOf(m, i)?.on === false;
+function mayUndo(m) { if (!m.online) return true; const d = E.derive(m); return d.open.darts.length || d.winner >= 0 ? owns(m, d.cur) : !!lastTurn(m, d); }
+const guests = () => R?.active ? R.room.filter(p => p.on) : [];
+// Mitspieler der laufenden Runde; gleiche Namen bekommen eine Nummer, damit die Statistik sie trennt
+const party = () => { const G = guests(); if (G.length < 2) return null; const seen = {}; return G.map(p => { const k = p.name.toLowerCase(); seen[k] = (seen[k] || 0) + 1; return { name: seen[k] > 1 ? p.name + ' ' + seen[k] : p.name, side: p.id }; }); };
+function roundSync(old) {
+  if (!R?.active) return; const m = state.m;
+  if (m?.online?.code === R.code) { if (state.ts !== echo || R.role === 'host') R.state(state); }
+  else if (!m && old?.online?.code === R.code) { gone = old.id; store.set('left', gone); R.left(gone); }
+}
+function fromFriend(s) {
+  const m = state.m, n = s.m;
+  if (m && m.id === n.id) {
+    if (s.ts <= state.ts) return;
+    // Späte Korrektur des anderen, während hier schon weitergeworfen wurde: der eigene Stand bleibt und geht noch einmal raus
+    const d = E.derive(m); if (n.turns.length < m.turns.length && owns(m, d.cur) && d.open.darts.length) { state.ts = s.ts + 1; store.set('state', state); push(); return R.state(state); }
+  } else if (n.id === gone) { offer = s; return renderHome(); }
+  else if (m && m.online?.code !== R.code) { if (offer?.m.id !== n.id) toast('Deine Freunde spielen schon. Beende dein Spiel, um einzusteigen'); offer = s; return; }
+  else if (m) { if (s.ts <= state.ts) return; if (m.turns.some(t => t)) saveGame(E.derive(m).open.full && E.derive(m).winner < 0 ? E.next(m) : m); }
+  offer = null; echo = s.ts; take(s); push();
+}
+if (R) Object.assign(R.on, {
+  change() { if (state.m) render(); else { renderHome(); } },
+  state: fromFriend,
+  hello(name) { if (name) toast(name + ' ist dabei'); if (state.m?.online?.code === R.code) R.state(state); },
+  left(who, id) { if (offer?.m.id === id) offer = null; if (!id || state.m?.id === id) toast(id ? who + ' hat das Spiel verlassen' : who + ' hat die Online-Runde verlassen'); render(); },
+  end(k) { offer = null; toast(k === 'full' ? 'Die Runde ist schon voll' : 'Die Online-Runde wurde beendet'); render(); }
+});
+const roomText = () => { const o = R.room.filter(p => p.id !== R.id), n = o.map(p => p.name + (p.on ? '' : ' (nicht verbunden)')).join(', '); return !o.length ? (R.role === 'host' ? 'Noch niemand da. Schick die Einladung los.' : 'Verbindung wird aufgebaut.') : 'Mit ' + n; };
+function renderOnline() {
+  const P = $('t-page'), name = store.get('myname', names()[0] && !/^Spieler \d$/.test(names()[0]) ? names()[0] : '');
+  const hostBox = `<section><h2>Freunde einladen</h2><button type="button" data-a="host" class="${invite ? '' : 'go'}">Einladung erstellen</button></section>`, joinBox = `<section><h2>Einladung annehmen</h2><label for="rcode">Code von deinem Freund</label><input id="rcode" class="codein" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="9" placeholder="ABCD EFGH" value="${esc(invite)}"><button class="${invite ? 'go' : ''}">Beitreten</button></section>`;
+  if (!R.active) { P.innerHTML = bar('Online spielen') + `<p class="note">Jeder wirft an seiner eigenen Scheibe, alle sehen denselben Spielstand. Konten braucht ihr nicht. Übertragen werden nur die Namen und der Spielstand.</p>
+    <form id="online"><label for="myname">Dein Name</label><input id="myname" maxlength="18" autocomplete="off" value="${esc(name)}">${invite ? joinBox + hostBox : hostBox + joinBox}</form>`; return; }
+  const host = R.role === 'host', k = R.code;
+  P.innerHTML = bar('Online spielen') + (host ? `<p>Schick diesen Code oder den Link an deine Freunde. Lass die App dabei offen.</p><p class="code">${k.slice(0, 4)} ${k.slice(4)}</p><button class="go wideb" data-a="share">Link teilen</button>` : '')
+    + `<section class="list"><h2>In der Runde</h2>${R.room.map(p => `<div class="row"><span>${esc(p.name)}${p.id === R.id ? ' (du)' : ''}</span><span class="st8 ${p.on ? 'on' : ''}">${p.on ? 'verbunden' : 'nicht verbunden'}</span></div>`).join('')}</section>
+    ${party() ? '<p class="note">Jetzt kann jeder von euch ein Spiel starten. Es öffnet sich bei allen.</p><button class="go wideb" data-v0="home">Spiel aussuchen</button>' : `<p class="note">${host ? 'Sobald jemand beitritt, könnt ihr ein Spiel aussuchen.' : 'Die Verbindung wird aufgebaut. Dein Freund muss die App geöffnet haben.'}</p>`}<button class="wideb" data-a="leave">Online-Runde verlassen</button>`;
+}
+// Runde eröffnen oder mit dem Code beitreten
+function openRound(join) {
+  const n = $('myname').value.trim(), c = L.norm($('rcode').value); if (!n) { $('myname').focus(); return toast('Gib zuerst deinen Namen ein'); }
+  if (join && c.length !== 8) return toast('Der Code hat 8 Zeichen');
+  store.set('myname', n); document.activeElement?.blur(); invite = ''; side = me; store.set('side', me); if (db) db.doc('round/side').set({ id: me }).catch(() => {});
+  if (join) R.join(c, me, n); else R.create(me, n); renderOnline(); scrollTo(0, 0);
+}
+let invite = '';
+function openInvite() { const c = L?.invited(); if (!c) return; if (R.active && R.code === c) return state.m ? 0 : go('online'); invite = c; if (state.m) return toast('Beende erst dein laufendes Spiel. Die Einladung findest du dann unter „Online spielen“'); go('online'); }
+async function shareInvite() {
+  const url = location.origin + location.pathname + '#d=' + R.code, t = `Spiel mit mir Darts! Code: ${R.code.slice(0, 4)} ${R.code.slice(4)}`;
+  if (navigator.share && matchMedia('(pointer:coarse)').matches) { try { return await navigator.share({ title: 'Dart-Zähler', text: t, url }); } catch (e) { if (e.name === 'AbortError') return; } }
+  try { await navigator.clipboard.writeText(t + ' ' + url); toast('Link kopiert'); } catch { toast('Gib deinem Freund den Code weiter'); }
 }
 
 /* ---------- Startbereich ---------- */
@@ -76,18 +139,19 @@ const GAMES = [
 const saveSetup = () => store.set('setup', set);
 function startMatch(id, cfg = set) {
   const g = GAMES.find(x => x.id === id); let P = cfg.players.slice(0, g.max).filter(p => g.bot || p.bot === undefined);
+  const on = party(); if (on) P = on.slice(0, g.max); else if (R?.active && R.room.length > 1) return toast('Deine Freunde sind gerade nicht verbunden');
   if (!P.length) P = [{ name: 'Spieler 1' }]; if (P.length < (g.min || 1)) return toast('Dafür braucht es mindestens 2 Spieler');
   if (P.every(p => p.bot !== undefined)) return toast('Mindestens ein Mensch muss mitspielen');
   if (cfg.order === 'random') P = E.shuffle([...P]);
   const last = store.get('last', {}); store.set('last', { ...last, id, cfg: JSON.parse(JSON.stringify({ ...set, ...cfg })) });
   hold = reopened = false; unsure = {}; const c = id === 'cricket', x = id === 'x01';
-  change({ auto, ...E.create({ type: id, start: x ? +cfg.start : 0, in: x ? cfg.in : 'S', out: x || id === 'checkout' ? (x ? cfg.out : 'D') : 'S', variant: c ? cfg.variant || 'std' : 'std', legs: x || c ? +cfg.legs : 1, sets: x || c ? +cfg.sets : 1, host: me,
+  change({ auto, ...(on ? { online: { code: R.code, p: P.map(p => p.side) } } : {}), ...E.create({ type: id, start: x ? +cfg.start : 0, in: x ? cfg.in : 'S', out: x || id === 'checkout' ? (x ? cfg.out : 'D') : 'S', variant: c ? cfg.variant || 'std' : 'std', legs: x || c ? +cfg.legs : 1, sets: x || c ? +cfg.sets : 1, host: me,
     players: P.map((p, i) => p.bot !== undefined ? `Bot ${B.LEVELS[p.bot].avg}` : p.name.trim() || 'Spieler ' + (i + 1)), bots: Object.fromEntries(P.map((p, i) => [i, p.bot]).filter(([, b]) => b !== undefined)) }) });
 }
 const desc = (id, c) => id === 'x01' ? `${c.start}, ${c.in === 'D' ? 'Double In, ' : ''}${NAMES[c.out]}` : GAMES.find(g => g.id === id).name;
 const bar = (title, back = true) => `<div class="bar">${back ? '<button type="button" data-a="back">Zurück</button>' : ''}<h1>${title}</h1></div>`;
 const TABS = [['home', 'Spielen', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8'], ['statistik', 'Statistik', 'M4 20V11M10 20V4M16 20v-7M21 20H2'], ['players', 'Spieler', 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7M2.5 20c.4-4 3-6 6.500-6s6.100 2 6.500 6M16 4.500a3.500 3.500 0 0 1 0 6.300M18 14.500c2 .8 3.200 2.600 3.500 5.500'], ['more', 'Mehr', 'M4 7h9M19 7h1M4 17h1M11 17h9M16 4.500v5M8 14.500v5']];
-const PARENT = { rules: 'more', tips: 'more' };
+const PARENT = { online: 'home', rules: 'more', tips: 'more' };
 const go = v => { view0 = v; game = null; renderHome(); scrollTo(0, 0); };
 function renderHome() {
   $('t-home').hidden = !!game || view0 !== 'home'; $('t-game').hidden = !game; $('t-statistik').hidden = !!game || view0 !== 'statistik';
@@ -95,7 +159,8 @@ function renderHome() {
   $('tabs').hidden = !!game; $('setup').className = game ? '' : 'tabbed';
   for (const b of $('tabs').children) b.setAttribute('aria-current', b.dataset.v0 === (PARENT[view0] || view0) ? 'page' : 'false');
   if (game) return renderGame(); if (page) return renderPage();
-  const n = nextUp(), P = n.cfg.players;
+  const n = nextUp(), on = party(), P = on || n.cfg.players;
+  if (R) $('online-card').innerHTML = offer && !state.m ? `<div><b>Online-Spiel läuft</b><span>${esc(offer.m.players.join(', '))}</span></div><button class="go" data-a="rejoin">Einsteigen</button>` : R.active ? `<div><b>Online-Runde</b><span>${esc(roomText())}</span></div><button data-v0="online">Ansehen</button>` : '<div><b>Online gegen Freunde</b><span>Jeder wirft an seiner eigenen Scheibe</span></div><button data-v0="online">Einladen</button>';
   $('again').innerHTML = `<h2>${n.again ? 'Zuletzt gespielt' : 'Schnell loslegen'}</h2><p>${esc(n.id === 'x01' ? 'X01' : desc(n.id, n.cfg))}${n.id === 'x01' ? ', ' + NAMES[n.cfg.out] : ''}</p><ul>${P.slice(0, 4).map(p => `<li><span>${esc(p.bot !== undefined ? 'Bot ' + B.LEVELS[p.bot].avg : p.name)}</span>${n.id === 'x01' ? `<b>${esc(n.cfg.start)}</b>` : ''}</li>`).join('')}${P.length > 4 ? `<li><span>und ${P.length - 4} weitere</span></li>` : ''}</ul><div><button class="go" data-a="start">Spiel starten</button><button data-a="edit">Ändern</button></div>`;
 }
 // Vorschlag ganz oben: das letzte Spiel, sonst 501
@@ -103,7 +168,7 @@ function nextUp() { const l = store.get('last', null); return l && GAMES.some(g 
 const names = () => [...new Map([...roster, ...E.totals(history).map(t => t.name)].map(n => [n.trim().toLowerCase(), n])).values()];
 function renderPage() {
   const P = $('t-page');
-  if (view0 === 'more') return renderMore();
+  if (view0 === 'more') return renderMore(); if (view0 === 'online') { if (!(P.contains(document.activeElement) && document.activeElement.tagName === 'INPUT' && !R.active)) renderOnline(); return; }
   if (view0 === 'players') P.innerHTML = bar('Spieler', false) + `<p class="note">Diese Namen kannst du beim Start eines Spiels antippen.</p><form id="addname" class="pl"><input id="newname" aria-label="Neuer Spieler" placeholder="Name" maxlength="18" autocomplete="off"><button class="go">Hinzufügen</button></form>${roster.map((n, i) => `<div class="row"><span>${esc(n)}</span><button data-rm="${i}">Entfernen</button></div>`).join('')}`;
   if (view0 === 'rules') P.innerHTML = bar('Regeln') + GAMES.map(g => `<section class="st"><h3>${g.name}</h3><p>${g.help}</p></section>`).join('');
   if (view0 === 'tips') P.innerHTML = bar('Checkout-Tipps') + `<p class="note">Vorschläge für drei Darts und Double Out. Nicht möglich sind 169, 168, 166, 165, 163, 162 und 159.</p><div class="tips">${Array.from({ length: 169 }, (_, i) => 170 - i).map(n => [n, E.checkout(n, 3, 'D')]).filter(x => x[1]).map(([n, p]) => `<div><b>${n}</b>${p.map(E.label).join('  ')}</div>`).join('')}</div>`;
@@ -111,35 +176,41 @@ function renderPage() {
 function buildHome() {
   $('logo').innerHTML = logo();
   const groups = [...new Set(GAMES.map(g => g.group))];
+  if (R) $('games').insertAdjacentHTML('beforebegin', '<section id="online-card"></section>');
   $('games').innerHTML = groups.map(k => `<section><h2>${k}</h2>${GAMES.filter(g => g.group === k).map(g => `<button data-g="${g.id}">${drawBoard(BIG, g.lit)}<span><b>${g.name}</b>${g.info}</span></button>`).join('')}</section>`).join('');
   $('tabs').innerHTML = TABS.map(([v, l, d]) => `<button data-v0="${v}"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="${d}"/></svg>${l}</button>`).join('');
 }
 const opt = (key, legend, opts) => `<fieldset><legend>${legend}</legend><div class="seg" data-k="${key}">${opts.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${String(set[key] ?? 'std') === String(v)}">${l}</button>`).join('')}</div></fieldset>`;
 function renderGame() {
-  const g = GAMES.find(x => x.id === game), P = set.players, x = game === 'x01', c = game === 'cricket', used = P.map(p => p.name.trim().toLowerCase());
+  const g = GAMES.find(x => x.id === game), P = set.players, x = game === 'x01', c = game === 'cricket', on = party(), used = P.map(p => p.name.trim().toLowerCase());
   const known = names().filter(n => !used.includes(n.trim().toLowerCase())).slice(0, 12);
   $('t-game').innerHTML = `${bar(g.name)}<p class="note">${g.help}</p>
     ${x ? opt('start', 'Startwert', ['170', '301', '501', '701', '1001'].map(v => [v, v])) : ''}${c ? opt('variant', 'Variante', [['std', 'Standard'], ['none', 'Ohne Punkte'], ['cut', 'Cut-Throat']]) : ''}
-    <fieldset><legend>Spieler, in Wurfreihenfolge (höchstens ${g.max})</legend><div id="players">${P.map((p, i) => p.bot !== undefined ? `<div class="pl ${g.bot && i < g.max ? '' : 'no'}"><select id="bot${i}" aria-label="Stärke des Bots">${B.LEVELS.map((L, j) => `<option value="${j}" ${j === p.bot ? 'selected' : ''}>Bot, Schnitt ${L.avg}</option>`).join('')}</select><button type="button" data-del="${i}" aria-label="Entfernen">✕</button></div>` : `<div class="pl ${i < g.max ? '' : 'no'}"><input id="player${i}" aria-label="Name Spieler ${i + 1}" maxlength="18" value="${esc(p.name)}" autocomplete="off"><button type="button" data-del="${i}" aria-label="Entfernen">✕</button></div>`).join('')}</div>
-    ${P.length < g.max ? `<div class="add"><button type="button" data-a="addp">+ Spieler</button>${g.bot ? '<button type="button" data-a="addb">+ Bot</button>' : ''}${known.map(n => `<button type="button" class="chip" data-name="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : ''}</fieldset>
-    ${P.length > 1 ? opt('order', 'Wer beginnt', [['fix', 'Wie oben'], ['random', 'Zufällig']]) : ''}
+    ${on ? `<fieldset><legend>Online-Runde</legend>${on.slice(0, g.max).map(p => `<div class="row"><span>${esc(p.name)}</span></div>`).join('')}${on.length > g.max ? `<p class="note">Hier spielen höchstens ${g.max} mit, die anderen schauen zu.</p>` : ''}</fieldset>` : `<fieldset><legend>Spieler, in Wurfreihenfolge (höchstens ${g.max})</legend><div id="players">${P.map((p, i) => p.bot !== undefined ? `<div class="pl ${g.bot && i < g.max ? '' : 'no'}"><select id="bot${i}" aria-label="Stärke des Bots">${B.LEVELS.map((L, j) => `<option value="${j}" ${j === p.bot ? 'selected' : ''}>Bot, Schnitt ${L.avg}</option>`).join('')}</select><button type="button" data-del="${i}" aria-label="Entfernen">✕</button></div>` : `<div class="pl ${i < g.max ? '' : 'no'}"><input id="player${i}" aria-label="Name Spieler ${i + 1}" maxlength="18" value="${esc(p.name)}" autocomplete="off"><button type="button" data-del="${i}" aria-label="Entfernen">✕</button></div>`).join('')}</div>
+    ${P.length < g.max ? `<div class="add"><button type="button" data-a="addp">+ Spieler</button>${g.bot ? '<button type="button" data-a="addb">+ Bot</button>' : ''}${known.map(n => `<button type="button" class="chip" data-name="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : ''}</fieldset>`}
+    ${(on || P).length > 1 ? opt('order', 'Wer beginnt', [['fix', 'Wie oben'], ['random', 'Zufällig']]) : ''}
     ${x ? opt('in', 'Beginnen mit', [['S', 'Beliebig'], ['D', 'Double In']]) + opt('out', 'Beenden mit', [['D', 'Double'], ['M', 'Master'], ['S', 'Beliebig']]) : ''}
     ${x || c ? opt('legs', 'Legs pro Satz', [1, 2, 3, 4, 5, 7].map(n => [n, n])) + opt('sets', 'Sätze zum Sieg', [1, 2, 3, 4, 5].map(n => [n, n])) : ''}
     <button class="go">Spiel starten</button>`;
 }
 $('tabs').onclick = e => { const v = e.target.closest('[data-v0]')?.dataset.v0; if (v) go(v); };
 $('t-home').onclick = e => {
+  const v = e.target.closest('[data-v0]')?.dataset.v0; if (v) return go(v);
   const g = e.target.closest('[data-g]')?.dataset.g, a = e.target.closest('[data-a]')?.dataset.a, n = nextUp();
+  if (a === 'rejoin' && offer) { const s = offer; gone = ''; store.set('left', ''); offer = null; echo = s.ts; take(s); return push(); }
   if (a === 'start') return startMatch(n.id, n.cfg);
   if (a === 'edit') { set = { ...set, ...JSON.parse(JSON.stringify(n.cfg)) }; saveSetup(); }
   if (g || a === 'edit') { game = g || n.id; renderHome(); return scrollTo(0, 0); }
   if (a) act(a);
 };
 const saveRoster = () => { store.set('roster', roster); if (db && synced) db.doc('settings/players').set({ names: roster }).catch(() => {}); };
-$('t-page').onsubmit = e => { e.preventDefault(); const n = $('newname').value.trim(); if (!n) return; if (names().some(x => x.toLowerCase() === n.toLowerCase()) && roster.some(x => x.toLowerCase() === n.toLowerCase())) return toast('Den Namen gibt es schon'); roster = [...roster, n]; saveRoster(); renderPage(); $('newname').focus(); };
+$('t-page').onsubmit = e => { e.preventDefault();
+  if (e.target.id === 'online') return openRound(true);
+  const n = $('newname').value.trim(); if (!n) return; if (names().some(x => x.toLowerCase() === n.toLowerCase()) && roster.some(x => x.toLowerCase() === n.toLowerCase())) return toast('Den Namen gibt es schon'); roster = [...roster, n]; saveRoster(); renderPage(); $('newname').focus(); };
 $('setup').addEventListener('click', e => { if (e.target.closest('[data-a=back]')) go(game ? 'home' : PARENT[view0] || 'home'); });
 $('t-page').onclick = e => {
-  const r = e.target.dataset.rm, b = e.target.closest('button'); if (view0 === 'more' && b) { if (b.dataset.v0) return go(b.dataset.v0); if (b.dataset.sec) { const [k, v] = b.dataset.sec.split(' '); setAuto({ [k]: +v }); } act(b.dataset.a); return renderMore(); }
+  const r = e.target.dataset.rm, b = e.target.closest('button'); if (view0 === 'online' && b && b.type === 'submit' && b.form) return; if (view0 === 'online' && b) { const a = b.dataset.a; if (b.dataset.v0) return go(b.dataset.v0); if (a === 'host') openRound(false); if (a === 'share') shareInvite(); if (a === 'leave') { R.leave(); offer = null; go('home'); } return; }
+  if (view0 === 'more' && b) { if (b.dataset.v0) return go(b.dataset.v0); if (b.dataset.sec) { const [k, v] = b.dataset.sec.split(' '); setAuto({ [k]: +v }); } act(b.dataset.a); return renderMore(); }
   if (r !== undefined) { roster = roster.filter((_, i) => i !== +r); saveRoster(); renderPage(); }
 };
 function act(a) {
@@ -246,8 +317,12 @@ function allStats() { const T = E.totals(history); wide(`<h2>Statistik über all
 
 /* ---------- Spielansicht ---------- */
 let played = false;
+// Im Online-Spiel bleibt der Bildschirm an, sonst reißt die Verbindung ab
+let awake = null;
+async function keepAwake(on) { if (on === !!awake) return; if (!on) { awake.release?.().catch?.(() => {}); awake = null; return; } awake = {}; try { awake = await navigator.wakeLock.request('screen'); awake.addEventListener('release', () => { awake = null; }); } catch { } }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) keepAwake(!!state.m?.online); });
 function render() {
-  const m = state.m; $('setup').hidden = !!m; $('play').hidden = !m;
+  const m = state.m; keepAwake(!!m?.online); $('setup').hidden = !!m; $('play').hidden = !m;
   if (!m) { autoTick(null); stuck = null; if (stream) stopCam(); if (played && $('dlg').open) $('dlg').close(); if (played) { played = false; game = null; view0 = 'home'; } if (!$('setup').contains(document.activeElement) || document.activeElement.tagName !== 'INPUT') renderHome(); return; }
   played = true;
   const d = E.derive(m), o = d.open, gone = d.winner >= 0;
@@ -270,8 +345,8 @@ function render() {
   const back = lastTurn(m, d);
   $('chips').innerHTML = back ? `<button class="back" data-back="1"><b>${esc(back.d.P[back.d.cur].name)}: ${back.d.open.bust ? 'Bust' : back.d.open.darts.map(E.label).join('  ')}</b><span>Ändern</span></button>` : [0, 1, 2].map(i => { const c = o.darts[i]; return `<button data-i="${i}" class="${c ? (unsure[m.id + T + i] === c ? 'un' : '') : 'empty'} ${sel === i ? 'sel' : ''}" aria-label="Dart ${i + 1}${c ? ': ' + E.label(c) + ', ändern' : ''}" ${c ? '' : 'disabled'}>${c ? E.label(c) : i + 1}</button>`; }).join('');
   $('sum').textContent = o.bust ? 'Bust' : o.sum;
-  const bot = isBot(m, d); $('next').disabled = gone; $('next').className = o.full ? 'hot' : '';
-  $('hint').textContent = sel >= 0 ? `Dart ${sel + 1} ändern: richtiges Feld antippen` : o.bust ? 'Überworfen' : o.won ? 'Leg gewonnen' : o.darts.some((c, i) => unsure[m.id + T + i] === c) ? 'Schraffierter Dart liegt am Draht. Bitte prüfen' : bot ? 'Der Bot wirft' : (d.mode ? d.text : '') + (d.hint ? (d.mode ? ': ' : '') + d.hint.map(E.label).join('  ') : '');
+  const bot = isBot(m, d); const other = !gone && !owns(m, d.cur), off = other && away(m, d.cur), skip = off && R.role === 'host'; $('play').classList.toggle('watch', other); $('next').disabled = gone || other && !skip; $('next').className = o.full ? 'hot' : '';
+  $('hint').textContent = off ? `${d.P[d.cur].name} ist nicht verbunden${skip ? '. Warten oder mit „Weiter“ überspringen' : '. Das Spiel geht weiter, sobald die Verbindung steht'}` : other ? `${d.P[d.cur].name} wirft` : sel >= 0 ? `Dart ${sel + 1} ändern: richtiges Feld antippen` : o.bust ? 'Überworfen' : o.won ? 'Leg gewonnen' : o.darts.some((c, i) => unsure[m.id + T + i] === c) ? 'Schraffierter Dart liegt am Draht. Bitte prüfen' : bot ? 'Der Bot wirft' : (d.mode ? d.text : '') + (d.hint ? (d.mode ? ': ' : '') + d.hint.map(E.label).join('  ') : '');
   $('hint').className = $('hint').textContent ? '' : 'dim'; if (!$('hint').textContent && !gone) $('hint').textContent = $('info').textContent;
   const show = pad === 'none' && sel >= 0 ? 'keys' : pad;
   $('pad').hidden = show !== 'keys'; $('tap').hidden = show !== 'board'; $('camon').setAttribute('aria-pressed', !!stream); $('camon').textContent = stream ? 'Kamera an' : 'Kamera';
@@ -304,6 +379,7 @@ function botTick() {
 function dart(c, info) {
   const m = state.m; if (!m) return false;
   if (isBot(m, E.derive(m))) { if (!info) toast('Der Bot ist dran'); return false; }
+  if (!owns(m, E.derive(m).cur)) { if (!info) toast(E.derive(m).P[E.derive(m).cur].name + ' ist dran'); return false; }
   if (info) sel = -1;   // Kamera-Darts ersetzen nie einen ausgewählten Dart
   if (sel >= 0) { const i = sel, was = E.derive(m).open.darts[i]; delete unsure[m.id + m.turns.length + i]; hold = false; report(m, i, was, c); change(E.replace(m, i, c)); return true; }
   const o = E.derive(m).open; if (o.full) { if (!info) toast('Erst „Weiter“ tippen'); return false; }
@@ -314,18 +390,21 @@ function dart(c, info) {
 $('pad').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.m) { mult = mult === b.dataset.m ? 'S' : b.dataset.m; return render(); }
-  if (b.dataset.del) { if (sel >= 0) change(E.remove(state.m, sel)); else stepBack(state.m); return; }
+  if (b.dataset.del) { if (sel >= 0 && owns(state.m, E.derive(state.m).cur)) change(E.remove(state.m, sel)); else stepBack(state.m); return; }
   const n = b.dataset.n; if (n === 'next') return nextTurn();
   const c = n === '0' ? 'M' : n === '25' ? (mult === 'D' ? 'DB' : 'SB') : n === '50' ? 'DB' : mult + n; mult = 'S'; dart(c);
 };
 $('chips').onclick = e => { const b = e.target.closest('button');
+  if (state.m && !owns(state.m, E.derive(state.m).cur) && !b?.dataset.back) return;
   if (b?.dataset.back) { const x = state.m && lastTurn(state.m, E.derive(state.m)); if (x) { hold = reopened = true; change(x.m); toast('Tippe auf den falschen Dart und dann auf das richtige Feld'); } return; }
   if (b && !b.disabled) { sel = sel === +b.dataset.i ? -1 : +b.dataset.i; render(); } };
-function nextTurn() { if (state.m && !isBot(state.m, E.derive(state.m)) && E.derive(state.m).winner < 0) { hold = reopened = false; change(E.next(state.m)); } }
+function nextTurn() { const d = state.m && E.derive(state.m); if (d && !isBot(state.m, d) && d.winner < 0) {
+  if (!owns(state.m, d.cur) && !(R?.role === 'host' && away(state.m, d.cur))) return toast(d.P[d.cur].name + ' ist dran');
+  hold = reopened = false; change(E.next(state.m)); } }
 // Letzte Aufnahme eines Menschen, solange die neue noch leer ist (Würfe eines Bots danach fallen beim Öffnen weg, er wirft neu)
 function lastTurn(m, d) {
   if (d.winner >= 0 || d.open.darts.length || isBot(m, d)) return null;
-  for (let t = m.turns.length - 1; t > 0; t--) { const x = { ...m, turns: m.turns.slice(0, t) }, y = E.derive(x); if (!isBot(x, y)) return y.open.darts.length ? { m: x, d: y } : null; }
+  for (let t = m.turns.length - 1; t > 0; t--) { const x = { ...m, turns: m.turns.slice(0, t) }, y = E.derive(x); if (m.online && !owns(m, y.cur)) return null; if (!isBot(x, y)) return y.open.darts.length ? { m: x, d: y } : null; }
   return null;
 }
 /* Countdown auf „Weiter“. Es wechselt nur das Gerät mit der letzten Eingabe, das andere zeigt ihn mit an. */
@@ -347,7 +426,7 @@ $('tools').onclick = e => { const p = e.target.dataset.p; if (!p) return; pad = 
 $('stats').onclick = matchStats;
 $('newgame').onclick = () => {
   if (state.m.turns.every(t => !t)) return change(null);
-  $('dlg').className = ''; $('dlg').innerHTML = '<h2>Neues Spiel?</h2><p>Das laufende Spiel wird auf allen Geräten beendet.</p><button data-a="endsave">Beenden und Statistik speichern</button><button data-a="end2">Beenden ohne Speichern</button><button data-a="close">Weiterspielen</button>'; $('dlg').showModal();
+  $('dlg').className = ''; $('dlg').innerHTML = `<h2>Neues Spiel?</h2><p>${state.m.online ? 'Du verlässt das Online-Spiel. Der Stand bleibt bei deinen Freunden stehen.' : 'Das laufende Spiel wird auf allen Geräten beendet.'}</p><button data-a="endsave">Beenden und Statistik speichern</button><button data-a="end2">Beenden ohne Speichern</button><button data-a="close">Weiterspielen</button>`; $('dlg').showModal();
 };
 
 $('win').onclick = e => {
@@ -357,7 +436,7 @@ $('win').onclick = e => {
   saveGame(m);
   if (a !== 'again') return change(null);
   const n = m.players.length, B2 = {}; for (const [i, l] of Object.entries(m.bots || {})) B2[(+i + n - 1) % n] = l;   // Anwurf wechselt
-  hold = reopened = false; change({ auto: m.auto || auto, ...E.create({ ...m, host: me, bots: B2, players: [...m.players.slice(1), m.players[0]] }) });
+  hold = reopened = false; change({ auto: m.auto || auto, ...(m.online ? { online: { ...m.online, p: [...m.online.p.slice(1), m.online.p[0]] } } : {}), ...E.create({ ...m, host: me, bots: B2, players: [...m.players.slice(1), m.players[0]] }) });
 };
 function saveGame(m) {
   const g = E.result(m);
@@ -376,6 +455,7 @@ $('dlg').onclick = e => {
   if (a === 'host') { L.pair('host', L.newCode()); return pairDlg(); } if (a === 'unpair') { L.unpair(); return pairDlg(); } if (a === 'save') { L.backup().then(ok => ok && toast('Sicherung erstellt')).catch(() => toast('Sichern hat nicht geklappt')); return; }
   if (a === 'help') { D.innerHTML = HELP; return; }
   if (a === 'shots') toggleShots();
+  if (a === 'auto' && state.m.online && R?.role !== 'host') return D.close(), toast('Das stellt ein, wer eingeladen hat');
   if (a === 'auto') { setAuto({ on: !(state.m.auto || auto).on }); change({ ...state.m, auto: { ...auto } }); toast(auto.on ? 'Es geht jetzt von allein weiter' : 'Weiter geht es jetzt nur mit der Taste'); }
   if (a === 'voice') toggleVoice();
   if (a === 'all') return allStats();
@@ -560,7 +640,7 @@ function handle(e) {
     }
     const got = [];
     for (const d of e.darts) { marks.push(d); if (dart(d.code, { ...d, before: e.before, after: e.after })) got.push(E.label(d.code) + (d.sure ? '' : ' (bitte prüfen)')); }
-    camText(got.length ? 'Erkannt: ' + got.join(', ') : isBot(state.m, E.derive(state.m)) ? 'Der Bot ist dran. Dieser Dart zählt nicht.' : 'Aufnahme ist schon voll. Darts ziehen.');
+    camText(got.length ? 'Erkannt: ' + got.join(', ') : !owns(state.m, E.derive(state.m).cur) ? 'Du bist nicht dran. Dieser Dart zählt nicht.' : isBot(state.m, E.derive(state.m)) ? 'Der Bot ist dran. Dieser Dart zählt nicht.' : 'Aufnahme ist schon voll. Darts ziehen.');
   }
   else if (e.type === 'clear') { marks = []; if (stuck) stuck = null; else if (o().darts.length) nextTurn(); if (state.m) { const d = E.derive(state.m); camText('Board leer. ' + d.P[d.cur].name + (isBot(state.m, d) ? ' ist dran.' : ' wirft.')); } }
   else if (e.type === 'removed') camText('Darts werden gezogen.');
@@ -584,5 +664,5 @@ async function report(m, i, was, now) {
 }
 setInterval(() => { const k = Object.keys(lastShot); k.slice(0, -3).forEach(x => delete lastShot[x]); }, 5000);
 
-buildHome(); buildPad(); renderHist(); render(); connect();
+buildHome(); buildPad(); renderHist(); render(); connect(); if (L) { openInvite(); addEventListener('hashchange', openInvite); }
 }
