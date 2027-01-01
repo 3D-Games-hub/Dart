@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8">
+<title>Dart-Zähler</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta name="robots" content="noindex">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Dart-Zähler"><meta name="theme-color" content="#1f2b2a">
+<link rel="stylesheet" href="style.css">
+</head><body>
+
+<main id="setup" hidden>
+  <div id="t-home">
+    <div class="brand"><svg viewBox="0 0 40 32" width="40" height="32" fill="none" stroke="currentColor" stroke-width="3.400" stroke-linecap="round" aria-hidden="true"><path d="M7 4 6 28M15 4l-.6 24M23 4v24M31 4l.6 24"/><path class="y" d="M2 24 38 8"/></svg><h1>Dart-Zähler</h1></div>
+    <section id="again"></section>
+    <div id="games"></div>
+  </div>
+  <form id="t-game" hidden></form>
+  <div id="t-statistik" hidden><section id="hist"></section></div>
+  <div id="t-page" hidden></div>
+  <nav id="tabs" aria-label="Bereiche"></nav>
+</main>
+
+<main id="play" hidden>
+  <header><button id="newgame">Neues Spiel</button><span id="info"></span><button id="stats">Statistik</button><button id="menu">Mehr</button></header>
+  <section id="board" aria-live="polite"></section>
+  <section id="turn"><div id="chips"></div><div id="sum"></div><button id="next">Weiter</button></section>
+  <p id="hint"></p>
+  <section id="cam" class="off">
+    <div id="stage"><video id="video" playsinline muted autoplay></video><canvas id="over"></canvas><canvas id="loupe" width="150" height="150" hidden></canvas></div>
+    <div id="calbar">
+      <p id="caltext"></p>
+      <div id="zoombar"><button id="zout" aria-label="Kleiner">−</button><label for="zoom">Zoom</label><input id="zoom" type="range" min="0" max="3.32" step="0.01" value="0"><button id="zin" aria-label="Größer">+</button></div>
+      <div><button id="calauto">Automatisch ausrichten</button><button id="calrot">Gitter drehen</button><button id="caloff">Abbrechen</button><button id="calok" class="go">Passt</button></div>
+    </div>
+    <div id="camstate"><p id="camtext"></p><div><button id="recal">Ausrichten</button><button id="camoff">Kamera aus</button></div></div>
+  </section>
+  <section id="tools"><button id="camon">Kamera</button><button data-p="board">Board</button><button data-p="keys">Tasten</button></section>
+  <section id="pad"></section><section id="tap" hidden></section>
+  <section id="win" hidden></section>
+</main>
+
+<dialog id="dlg"></dialog>
+<div id="toast" role="status"></div>
+<script src="engine.js"></script><script src="qrcode.js"></script><script src="peerjs.min.js"></script><script src="local.js"></script><script src="vision.js"></script><script src="bot.js"></script><script src="app.js"></script>
+</body></html>
