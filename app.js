@@ -15,7 +15,10 @@ let view0 = 'home', game = null, unit = store.get('unit', 'ppr'), roster = store
 let db = null, assets = null, synced = false, saving = false, history = store.get('history', []);
 let mult = 'S', sel = -1, pad = ['keys', 'board', 'none'].includes(store.get('pad')) ? store.get('pad') : 'keys', voice = store.get('voice', false), keepShots = store.get('shots', false), unsure = {}, lastShot = {};
 
-function change(m) { const old = state.m; state = { ts: Math.max(Date.now(), state.ts + 1), m }; sel = -1; changed(old); push(); }
+/* Automatisch weiter: full = Sekunden nach voller Aufnahme, idle = Sekunden ohne neuen Dart (0 = aus) */
+let auto = { on: true, full: 5, idle: 30, ...store.get('auto', {}) }, mine = false, hold = false, reopened = false;   // mine: letzte Eingabe kam von diesem Gerät; hold: nach „Zurück“ erst wieder zählen, wenn etwas eingegeben wird
+const stepBack = m => { hold = true; change(E.undo(m)); };
+function change(m) { const old = state.m; state = { ts: Math.max(Date.now(), state.ts + 1), m }; sel = -1; mine = true; changed(old); push(); }
 function changed(old) { store.set('state', state); speak(old, state.m); render(); }
 async function push() {
   if (!db || !synced || saving) return;
@@ -35,7 +38,7 @@ async function connect() {
     if (s.metadata.fromCache) return;
     clearTimeout(t); const first = !synced; synced = true; net('live');
     const r = s.exists ? s.data() : null;
-    if (r && r.ts > state.ts) { const old = state.m; state = JSON.parse(JSON.stringify(r)); sel = -1; changed(old); }
+    if (r && r.ts > state.ts) { const old = state.m; state = JSON.parse(JSON.stringify(r)); sel = -1; mine = false; hold = old?.id === state.m?.id && state.m?.turns.join(',').length < old.turns.join(',').length; reopened = false; changed(old); }
     else if (first && state.ts > (r ? r.ts : 0)) push();
   }, () => { clearTimeout(t); db = null; net('off'); });
   db.doc('settings/players').onSnapshot(s => { if (s.exists && Array.isArray(s.data().names)) { roster = s.data().names.map(String); store.set('roster', roster); if (view0 === 'players' && !$('t-page').contains(document.activeElement)) renderPage(); } }, () => {});
@@ -77,9 +80,9 @@ function startMatch(id, cfg = set) {
   if (P.every(p => p.bot !== undefined)) return toast('Mindestens ein Mensch muss mitspielen');
   if (cfg.order === 'random') P = E.shuffle([...P]);
   const last = store.get('last', {}); store.set('last', { ...last, id, cfg: JSON.parse(JSON.stringify({ ...set, ...cfg })) });
-  unsure = {}; const c = id === 'cricket', x = id === 'x01';
-  change(E.create({ type: id, start: x ? +cfg.start : 0, in: x ? cfg.in : 'S', out: x || id === 'checkout' ? (x ? cfg.out : 'D') : 'S', variant: c ? cfg.variant || 'std' : 'std', legs: x || c ? +cfg.legs : 1, sets: x || c ? +cfg.sets : 1, host: me,
-    players: P.map((p, i) => p.bot !== undefined ? `Bot ${B.LEVELS[p.bot].avg}` : p.name.trim() || 'Spieler ' + (i + 1)), bots: Object.fromEntries(P.map((p, i) => [i, p.bot]).filter(([, b]) => b !== undefined)) }));
+  hold = reopened = false; unsure = {}; const c = id === 'cricket', x = id === 'x01';
+  change({ auto, ...E.create({ type: id, start: x ? +cfg.start : 0, in: x ? cfg.in : 'S', out: x || id === 'checkout' ? (x ? cfg.out : 'D') : 'S', variant: c ? cfg.variant || 'std' : 'std', legs: x || c ? +cfg.legs : 1, sets: x || c ? +cfg.sets : 1, host: me,
+    players: P.map((p, i) => p.bot !== undefined ? `Bot ${B.LEVELS[p.bot].avg}` : p.name.trim() || 'Spieler ' + (i + 1)), bots: Object.fromEntries(P.map((p, i) => [i, p.bot]).filter(([, b]) => b !== undefined)) }) });
 }
 const desc = (id, c) => id === 'x01' ? `${c.start}, ${c.in === 'D' ? 'Double In, ' : ''}${NAMES[c.out]}` : GAMES.find(g => g.id === id).name;
 const bar = (title, back = true) => `<div class="bar">${back ? '<button type="button" data-a="back">Zurück</button>' : ''}<h1>${title}</h1></div>`;
@@ -136,13 +139,13 @@ const saveRoster = () => { store.set('roster', roster); if (db && synced) db.doc
 $('t-page').onsubmit = e => { e.preventDefault(); const n = $('newname').value.trim(); if (!n) return; if (names().some(x => x.toLowerCase() === n.toLowerCase()) && roster.some(x => x.toLowerCase() === n.toLowerCase())) return toast('Den Namen gibt es schon'); roster = [...roster, n]; saveRoster(); renderPage(); $('newname').focus(); };
 $('setup').addEventListener('click', e => { if (e.target.closest('[data-a=back]')) go(game ? 'home' : PARENT[view0] || 'home'); });
 $('t-page').onclick = e => {
-  const r = e.target.dataset.rm, b = e.target.closest('button'); if (view0 === 'more' && b) { if (b.dataset.v0) return go(b.dataset.v0); act(b.dataset.a); return renderMore(); }
+  const r = e.target.dataset.rm, b = e.target.closest('button'); if (view0 === 'more' && b) { if (b.dataset.v0) return go(b.dataset.v0); if (b.dataset.sec) { const [k, v] = b.dataset.sec.split(' '); setAuto({ [k]: +v }); } act(b.dataset.a); return renderMore(); }
   if (r !== undefined) { roster = roster.filter((_, i) => i !== +r); saveRoster(); renderPage(); }
 };
 function act(a) {
   if (L && a === 'ipad') return pairDlg(); if (L && a === 'backup') return backupDlg();
   if (a === 'help' || a === 'ipad') { $('dlg').className = ''; $('dlg').innerHTML = a === 'help' ? HELP : IPAD; $('dlg').showModal(); }
-  if (a === 'voice') toggleVoice(); if (a === 'shots') toggleShots();
+  if (a === 'auto') setAuto({ on: !auto.on }); if (a === 'voice') toggleVoice(); if (a === 'shots') toggleShots();
   if (a === 'unit') { unit = unit === 'ppr' ? 'ppd' : 'ppr'; store.set('unit', unit); renderHist(); }
 }
 const IPAD = '<h2>Auf dem iPad anzeigen</h2><ol><li>Öffne auf dem iPad in Safari denselben Link wie auf dem iPhone.</li><li>Melde dich mit demselben Konto bei claude.ai an.</li><li>Starte ein Spiel auf einem der beiden Geräte. Es erscheint auf dem anderen von allein.</li></ol><p>Du kannst auf beiden Geräten eingeben und korrigieren.</p><button data-a="close">Schließen</button>';
@@ -167,7 +170,7 @@ function renderMore() {
   const li = (k, l, s) => `<button ${k}><span><b>${l}</b>${s}</span></button>`;
   $('t-page').innerHTML = `${bar('Mehr', false)}
     <section class="list"><h2>Geräte</h2>${li('data-a="help"', 'iPhone als Kamera', 'So stellst du es auf, damit es deine Darts zählt')}${li('data-a="ipad"', PADNAME, 'Der Spielstand erscheint dort live und groß')}<p class="note">${L ? linkText() : netState === 'live' ? 'Verbunden: Spiele erscheinen auch auf deinem iPad.' : netState === 'off' ? 'Ohne Verbindung: nur auf diesem Gerät.' : 'Verbindung wird aufgebaut.'}</p></section>
-    <section class="list"><h2>Einstellungen</h2>${sw('unit', 'X01-Schnitt je', ['Dart', '3 Darts'], unit === 'ppr')}${sw('voice', 'Ansage (Englisch)', ['Aus', 'An'], voice)}${assets ? sw('shots', 'Fehlerbilder merken', ['Aus', 'An'], keepShots) : ''}</section>
+    <section class="list"><h2>Einstellungen</h2>${sw('unit', 'X01-Schnitt je', ['Dart', '3 Darts'], unit === 'ppr')}${sw('auto', 'Automatisch weiter', ['Aus', 'An'], auto.on)}${auto.on ? secs('full', 'Nach der vollen Aufnahme', [3, 5, 10, 15]) + secs('idle', 'Wenn nach einem Dart kein weiterer kommt', [0, 15, 30, 60]) : ''}${sw('voice', 'Ansage (Englisch)', ['Aus', 'An'], voice)}${assets ? sw('shots', 'Fehlerbilder merken', ['Aus', 'An'], keepShots) : ''}</section>
     <section class="list"><h2>Nachschlagen</h2>${li('data-v0="rules"', 'Spielregeln', 'Alle Spiele kurz erklärt')}${li('data-v0="tips"', 'Checkout-Tipps', 'Wege von 170 bis 2')}</section>
     ${L ? `<section class="list"><h2>Daten</h2>${li('data-a="backup"', 'Statistik sichern', 'Sicherung speichern oder laden')}</section>` : ''}`;
 }
@@ -191,6 +194,8 @@ if (L) {
   if (!L.installed) $('games').insertAdjacentHTML('afterend', '<p class="install"><b>Als App einrichten</b>Tippe in Safari auf Teilen und dann auf „Zum Home-Bildschirm“. Öffne die App danach nur noch dort, denn Safari und die App speichern getrennt.</p>');
 }
 const toggleVoice = () => { voice = !voice; store.set('voice', voice); if (voice) say('Game on'); };
+const setAuto = x => { auto = { ...auto, ...x }; store.set('auto', auto); };
+const secs = (k, label, V) => `<fieldset class="secs"><legend>${label}</legend><div class="seg">${V.map(v => `<button data-sec="${k} ${v}" aria-pressed="${auto[k] === v}">${v ? v + ' s' : 'Aus'}</button>`).join('')}</div></fieldset>`;
 const toggleShots = () => { keepShots = !keepShots; store.set('shots', keepShots); toast(keepShots ? 'Korrigierst du einen Kamera-Dart, wird das Boardbild gespeichert' : 'Es werden keine Bilder gespeichert'); };
 
 const day = d => new Date(d).toLocaleDateString('de-DE', { day: 'numeric', month: 'short' });
@@ -243,7 +248,7 @@ function allStats() { const T = E.totals(history); wide(`<h2>Statistik über all
 let played = false;
 function render() {
   const m = state.m; $('setup').hidden = !!m; $('play').hidden = !m;
-  if (!m) { if (stream) stopCam(); if (played && $('dlg').open) $('dlg').close(); if (played) { played = false; game = null; view0 = 'home'; } if (!$('setup').contains(document.activeElement) || document.activeElement.tagName !== 'INPUT') renderHome(); return; }
+  if (!m) { autoTick(null); stuck = null; if (stream) stopCam(); if (played && $('dlg').open) $('dlg').close(); if (played) { played = false; game = null; view0 = 'home'; } if (!$('setup').contains(document.activeElement) || document.activeElement.tagName !== 'INPUT') renderHome(); return; }
   played = true;
   const d = E.derive(m), o = d.open, gone = d.winner >= 0;
   const LS = m.type === 'x01' || d.cricket;
@@ -262,7 +267,8 @@ function render() {
     return `<div class="p ${i === d.cur ? 'on' : ''}"><div class="n"><span>${esc(p.name)}</span><span>${m.sets > 1 ? `S ${p.sets}, L ${p.legs}` : `${p.legs} ${p.legs === 1 ? 'Leg' : 'Legs'}`}</span></div><div class="s">${d.cricket ? p.cr : p.rem}</div>${marks}<div class="v">${show.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('')}</div></div>`;
   }).join('');
   const T = m.turns.length;
-  $('chips').innerHTML = [0, 1, 2].map(i => { const c = o.darts[i]; return `<button data-i="${i}" class="${c ? (unsure[m.id + T + i] === c ? 'un' : '') : 'empty'} ${sel === i ? 'sel' : ''}" aria-label="Dart ${i + 1}${c ? ': ' + E.label(c) + ', ändern' : ''}" ${c ? '' : 'disabled'}>${c ? E.label(c) : i + 1}</button>`; }).join('');
+  const back = lastTurn(m, d);
+  $('chips').innerHTML = back ? `<button class="back" data-back="1"><b>${esc(back.d.P[back.d.cur].name)}: ${back.d.open.bust ? 'Bust' : back.d.open.darts.map(E.label).join('  ')}</b><span>Ändern</span></button>` : [0, 1, 2].map(i => { const c = o.darts[i]; return `<button data-i="${i}" class="${c ? (unsure[m.id + T + i] === c ? 'un' : '') : 'empty'} ${sel === i ? 'sel' : ''}" aria-label="Dart ${i + 1}${c ? ': ' + E.label(c) + ', ändern' : ''}" ${c ? '' : 'disabled'}>${c ? E.label(c) : i + 1}</button>`; }).join('');
   $('sum').textContent = o.bust ? 'Bust' : o.sum;
   const bot = isBot(m, d); $('next').disabled = gone; $('next').className = o.full ? 'hot' : '';
   $('hint').textContent = sel >= 0 ? `Dart ${sel + 1} ändern: richtiges Feld antippen` : o.bust ? 'Überworfen' : o.won ? 'Leg gewonnen' : o.darts.some((c, i) => unsure[m.id + T + i] === c) ? 'Schraffierter Dart liegt am Draht. Bitte prüfen' : bot ? 'Der Bot wirft' : (d.mode ? d.text : '') + (d.hint ? (d.mode ? ': ' : '') + d.hint.map(E.label).join('  ') : '');
@@ -271,7 +277,7 @@ function render() {
   $('pad').hidden = show !== 'keys'; $('tap').hidden = show !== 'board'; $('camon').setAttribute('aria-pressed', !!stream); $('camon').textContent = stream ? 'Kamera an' : 'Kamera';
   document.querySelectorAll('#tools [data-p]').forEach(b => b.setAttribute('aria-pressed', b.dataset.p === pad)); botTick();
   document.querySelectorAll('#pad .m').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === mult));
-  $('win').hidden = !gone;
+  $('win').hidden = !gone; autoTick(m, d);
   $('win').dataset.id = m.id;
   if (gone) { const w = d.P[d.winner]; $('win').innerHTML = `<h2>${d.tie ? 'Unentschieden' : d.P.length === 1 && d.mode ? 'Geschafft' : esc(w.name) + ' gewinnt'}</h2><p>${d.mode ? d.P.map(p => `${esc(p.name)}: ${d.mode === 'clock' ? p.darts + ' Darts' + (p === w ? '' : ', bis ' + p.show) : p.show}`).join('<br>') : `${d.P.map(p => m.sets > 1 ? p.sets : p.legs).join(' : ')} ${m.sets > 1 ? 'Sätze' : 'Legs'}, ${d.cricket ? 'Marks pro Aufnahme' : 'Schnitt'} ${d.cricket ? nf(w.avg) : av(w.avg)}${w.finish ? ', höchstes Finish ' + w.finish : ''}`}</p><button class="main" data-a="again">Revanche</button><button data-a="stats">Statistik ansehen</button><button data-a="new">Neues Spiel</button><button data-a="fix">Letzten Dart zurücknehmen</button>`; }
 }
@@ -282,7 +288,7 @@ function buildPad() {
 /* Board zum Antippen */
 $('tap').innerHTML = drawBoard(BIG, null, 209) + '<div><button data-x="undo">Zurück</button><button data-x="miss">Daneben</button></div>';
 $('tap').onclick = e => {
-  const x = e.target.dataset?.x; if (x === 'undo') return change(sel >= 0 ? E.remove(state.m, sel) : E.undo(state.m)); if (x === 'miss') return dart('M');
+  const x = e.target.dataset?.x; if (x === 'undo') return sel >= 0 ? change(E.remove(state.m, sel)) : stepBack(state.m); if (x === 'miss') return dart('M');
   const s = e.target.closest('svg'); if (!s) return; const b = s.getBoundingClientRect(), k = 460 / b.width, X = (e.clientX - b.left) * k - 230, Y = (e.clientY - b.top) * k - 230, r = Math.hypot(X, Y), [d2, d1, t2, t1, b2, b1] = BIG;
   const n = V.score(...V.polar(135, Math.atan2(X, -Y) * 180 / Math.PI)).code.slice(1); dart(r <= b1 ? 'DB' : r <= b2 ? 'SB' : r > d2 ? 'M' : (r >= d1 ? 'D' : r >= t1 && r <= t2 ? 'T' : 'S') + n);
 };
@@ -299,21 +305,43 @@ function dart(c, info) {
   const m = state.m; if (!m) return false;
   if (isBot(m, E.derive(m))) { if (!info) toast('Der Bot ist dran'); return false; }
   if (info) sel = -1;   // Kamera-Darts ersetzen nie einen ausgewählten Dart
-  if (sel >= 0) { const i = sel, was = E.derive(m).open.darts[i]; delete unsure[m.id + m.turns.length + i]; report(m, i, was, c); change(E.replace(m, i, c)); return true; }
+  if (sel >= 0) { const i = sel, was = E.derive(m).open.darts[i]; delete unsure[m.id + m.turns.length + i]; hold = false; report(m, i, was, c); change(E.replace(m, i, c)); return true; }
   const o = E.derive(m).open; if (o.full) { if (!info) toast('Erst „Weiter“ tippen'); return false; }
   const k = m.id + m.turns.length + o.darts.length; delete unsure[k];
   if (info) { if (!info.sure) unsure[k] = c; lastShot[k] = info; }
-  change(E.add(m, c)); return true;
+  hold = false; change(E.add(m, c)); return true;
 }
 $('pad').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.m) { mult = mult === b.dataset.m ? 'S' : b.dataset.m; return render(); }
-  if (b.dataset.del) { if (sel >= 0) change(E.remove(state.m, sel)); else change(E.undo(state.m)); return; }
+  if (b.dataset.del) { if (sel >= 0) change(E.remove(state.m, sel)); else stepBack(state.m); return; }
   const n = b.dataset.n; if (n === 'next') return nextTurn();
   const c = n === '0' ? 'M' : n === '25' ? (mult === 'D' ? 'DB' : 'SB') : n === '50' ? 'DB' : mult + n; mult = 'S'; dart(c);
 };
-$('chips').onclick = e => { const b = e.target.closest('button'); if (b && !b.disabled) { sel = sel === +b.dataset.i ? -1 : +b.dataset.i; render(); } };
-function nextTurn() { if (state.m && !isBot(state.m, E.derive(state.m)) && E.derive(state.m).winner < 0) change(E.next(state.m)); }
+$('chips').onclick = e => { const b = e.target.closest('button');
+  if (b?.dataset.back) { const x = state.m && lastTurn(state.m, E.derive(state.m)); if (x) { hold = reopened = true; change(x.m); toast('Tippe auf den falschen Dart und dann auf das richtige Feld'); } return; }
+  if (b && !b.disabled) { sel = sel === +b.dataset.i ? -1 : +b.dataset.i; render(); } };
+function nextTurn() { if (state.m && !isBot(state.m, E.derive(state.m)) && E.derive(state.m).winner < 0) { hold = reopened = false; change(E.next(state.m)); } }
+// Letzte Aufnahme eines Menschen, solange die neue noch leer ist (Würfe eines Bots danach fallen beim Öffnen weg, er wirft neu)
+function lastTurn(m, d) {
+  if (d.winner >= 0 || d.open.darts.length || isBot(m, d)) return null;
+  for (let t = m.turns.length - 1; t > 0; t--) { const x = { ...m, turns: m.turns.slice(0, t) }, y = E.derive(x); if (!isBot(x, y)) return y.open.darts.length ? { m: x, d: y } : null; }
+  return null;
+}
+/* Countdown auf „Weiter“. Es wechselt nur das Gerät mit der letzten Eingabe, das andere zeigt ihn mit an. */
+let autoKey = '', autoEnd = 0, autoAll = 1, autoT = 0, autoLast = 0, stuck = null;   // stuck: nach einem automatischen Wechsel stecken noch Darts im Board
+function autoTick(m, d) {
+  const a = m?.auto || auto, o = d?.open, sec = !m || !a.on || hold || d.winner >= 0 || isBot(m, d) || !o.darts.length ? 0
+    : o.full || reopened ? Math.max(+a.full || 5, o.darts.some((c, i) => unsure[m.id + m.turns.length + i] === c) ? 12 : 0) : +a.idle || 0;
+  const k = sec ? state.ts + ' ' + sec : ''; if (k === autoKey) return autoShow(); autoKey = k; clearInterval(autoT); autoAll = sec * 1000; autoLast = Date.now(); autoEnd = autoLast + autoAll; autoShow();
+  if (k) autoT = setInterval(() => {
+    const t = Date.now(), dt = t - autoLast; autoLast = t;
+    if (sel >= 0 || $('dlg').open || $('cam').className === 'cal' || dt > 3000) autoEnd += dt;   // Pause, solange jemand etwas ändert oder das Gerät schlief
+    if (t < autoEnd) return autoShow(); if (!mine) return;
+    clearInterval(autoT); const late = tracker?.count ? { full: E.derive(state.m).open.full || reopened } : null; nextTurn(); if (late && state.m) stuck = { ...late, ts: state.ts };
+  }, 200);
+}
+function autoShow() { const left = autoKey ? Math.max(0, autoEnd - Date.now()) : 0, b = $('next'); b.innerHTML = autoKey ? `Weiter<small>in ${Math.ceil(left / 1000)} s</small>` : 'Weiter'; b.style.setProperty('--p', autoKey ? 1 - left / autoAll : 0); }
 $('next').onclick = nextTurn;
 $('tools').onclick = e => { const p = e.target.dataset.p; if (!p) return; pad = pad === p ? 'none' : p; store.set('pad', pad); render(); };
 $('stats').onclick = matchStats;
@@ -324,12 +352,12 @@ $('newgame').onclick = () => {
 
 $('win').onclick = e => {
   const a = e.target.dataset.a; if (!a) return; const m = state.m;
-  if (a === 'fix') return change(E.undo(m));
+  if (a === 'fix') return stepBack(m);
   if (a === 'stats') return matchStats();
   saveGame(m);
   if (a !== 'again') return change(null);
   const n = m.players.length, B2 = {}; for (const [i, l] of Object.entries(m.bots || {})) B2[(+i + n - 1) % n] = l;   // Anwurf wechselt
-  change(E.create({ ...m, host: me, bots: B2, players: [...m.players.slice(1), m.players[0]] }));
+  hold = reopened = false; change({ auto: m.auto || auto, ...E.create({ ...m, host: me, bots: B2, players: [...m.players.slice(1), m.players[0]] }) });
 };
 function saveGame(m) {
   const g = E.result(m);
@@ -339,7 +367,7 @@ function saveGame(m) {
 
 /* ---------- Menü ---------- */
 $('menu').onclick = () => {
-  $('dlg').className = ''; $('dlg').innerHTML = `<h2>Mehr</h2><p>${esc($('info').textContent)}</p><button data-a="undo">Letzten Schritt zurücknehmen</button><button data-a="voice">Ansage: ${voice ? 'an' : 'aus'}</button><button data-a="help">So stellst du das iPhone auf</button>${assets ? `<button data-a="shots">Fehlerbilder merken: ${keepShots ? 'an' : 'aus'}</button>` : ''}<button data-a="close">Schließen</button>`;
+  $('dlg').className = ''; $('dlg').innerHTML = `<h2>Mehr</h2><p>${esc($('info').textContent)}</p><button data-a="undo">Letzten Schritt zurücknehmen</button><button data-a="auto">Automatisch weiter: ${(state.m.auto || auto).on ? 'an' : 'aus'}</button><button data-a="voice">Ansage: ${voice ? 'an' : 'aus'}</button><button data-a="help">So stellst du das iPhone auf</button>${assets ? `<button data-a="shots">Fehlerbilder merken: ${keepShots ? 'an' : 'aus'}</button>` : ''}<button data-a="close">Schließen</button>`;
   $('dlg').showModal();
 };
 const HELP = '<h2>So stellst du das iPhone auf</h2><ol><li>Stativ seitlich neben oder schräg unter das Board stellen, 50 bis 100 cm entfernt und außerhalb der Flugbahn.</li><li>Schräg auf das Board filmen, etwa 45 Grad. Das ganze Board mit Zahlenring muss im Bild sein.</li><li>Viel gleichmäßiges Licht, am besten ein Lichtring. Das iPhone darf sich danach nicht mehr bewegen.</li><li>Beim Ausrichten muss das Board leer sein.</li><li>Automatische Sperre ausschalten: Einstellungen, Anzeige &amp; Helligkeit. Am besten ans Ladekabel.</li></ol><button data-a="close">Schließen</button>';
@@ -348,12 +376,13 @@ $('dlg').onclick = e => {
   if (a === 'host') { L.pair('host', L.newCode()); return pairDlg(); } if (a === 'unpair') { L.unpair(); return pairDlg(); } if (a === 'save') { L.backup().then(ok => ok && toast('Sicherung erstellt')).catch(() => toast('Sichern hat nicht geklappt')); return; }
   if (a === 'help') { D.innerHTML = HELP; return; }
   if (a === 'shots') toggleShots();
+  if (a === 'auto') { setAuto({ on: !(state.m.auto || auto).on }); change({ ...state.m, auto: { ...auto } }); toast(auto.on ? 'Es geht jetzt von allein weiter' : 'Weiter geht es jetzt nur mit der Taste'); }
   if (a === 'voice') toggleVoice();
   if (a === 'all') return allStats();
   if (a === 'del') { e.target.dataset.a = 'del2'; e.target.textContent = 'Wirklich löschen? Noch einmal tippen'; return; }
   if (a === 'del2') { const id = e.target.dataset.id; history = history.filter(h => h.id !== id); store.set('history', history); renderHist(); if (db && synced) db.doc('games/' + id).delete().catch(() => toast('Löschen hat nicht geklappt')); }
   if (a === 'endsave') { saveGame(E.derive(state.m).open.full ? E.next(state.m) : state.m); D.close(); return change(null); }
-  D.close(); if (a === 'undo') change(E.undo(state.m)); if (a === 'end2') change(null);
+  D.close(); if (a === 'undo') stepBack(state.m); if (a === 'end2') change(null);
 };
 let toastT; function toast(t) { $('toast').textContent = t; $('toast').className = 'on'; clearTimeout(toastT); toastT = setTimeout(() => $('toast').className = '', 3500); }
 
@@ -523,13 +552,17 @@ function note(e) {
 }
 function handle(e) {
   const o = () => E.derive(state.m).open;
-  if (e.type === 'ready') { marks = []; camText('Bereit. Wirf den ersten Dart.'); }
+  if (e.type === 'ready') { stuck = null; marks = []; camText('Bereit. Wirf den ersten Dart.'); }
   else if (e.type === 'darts') {
+    if (stuck) { // nach dem automatischen Wechsel, aber vor dem Ziehen: gehört noch zur alten Aufnahme
+      if (stuck.full || stuck.ts !== state.ts) return camText('Bitte erst die Darts ziehen. Ist das Board schon leer, tippe auf „Ausrichten“.');
+      stuck = null; change({ ...state.m, turns: state.m.turns.slice(0, -1) });
+    }
     const got = [];
     for (const d of e.darts) { marks.push(d); if (dart(d.code, { ...d, before: e.before, after: e.after })) got.push(E.label(d.code) + (d.sure ? '' : ' (bitte prüfen)')); }
     camText(got.length ? 'Erkannt: ' + got.join(', ') : isBot(state.m, E.derive(state.m)) ? 'Der Bot ist dran. Dieser Dart zählt nicht.' : 'Aufnahme ist schon voll. Darts ziehen.');
   }
-  else if (e.type === 'clear') { marks = []; if (o().darts.length) nextTurn(); if (state.m) { const d = E.derive(state.m); camText('Board leer. ' + d.P[d.cur].name + (isBot(state.m, d) ? ' ist dran.' : ' wirft.')); } }
+  else if (e.type === 'clear') { marks = []; if (stuck) stuck = null; else if (o().darts.length) nextTurn(); if (state.m) { const d = E.derive(state.m); camText('Board leer. ' + d.P[d.cur].name + (isBot(state.m, d) ? ' ist dran.' : ' wirft.')); } }
   else if (e.type === 'removed') camText('Darts werden gezogen.');
   else if (e.type === 'blocked') camText(e.long ? 'Bild stark verändert. Steht jemand davor oder ist das iPhone verrutscht? Dann auf „Ausrichten“ tippen.' : 'Etwas verdeckt das Board.');
   else if (e.type === 'unknown') camText('Änderung gesehen, aber kein Dart erkannt. Notfalls über Tasten eingeben.');
