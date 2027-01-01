@@ -99,6 +99,8 @@ dialog{background:var(--k2);color:var(--c);border:0;border-radius:4px;width:min(
 .heat table{width:100%;border-collapse:collapse;margin-top:14px;font-variant-numeric:tabular-nums}.heat :is(td,th){padding:7px 4px!important;text-align:right;border-top:1px solid var(--ln)}.heat th{border:0!important;color:var(--dim);font-weight:500}.heat :is(td,th):first-child{text-align:left}
 @media(min-width:700px){.heat{grid-template-columns:1fr 1fr;align-items:center}}
 .st .scale{flex-direction:row;justify-content:flex-start}
+
+#hint.ask{display:flex;justify-content:center;align-items:center;gap:8px;padding-bottom:6px}#hint.ask button{min-width:76px;min-height:46px;padding:0 14px;font:inherit;font-weight:700;background:var(--c);color:var(--ink)}
 .code{font:600 52px/1.1 Rokkitt,serif;letter-spacing:.06em;text-align:center;margin:12px 0;user-select:all;-webkit-user-select:all}
 .qr{display:block;width:min(200px,50vw);margin:12px auto;border-radius:6px}
 #join{display:grid;gap:6px;margin:18px 0}#join input{height:56px;border:0;border-radius:6px;background:var(--k);color:var(--c);padding:0 14px;font:600 28px Rokkitt,serif;letter-spacing:.06em;text-transform:uppercase}

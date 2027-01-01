@@ -13,7 +13,7 @@ set.players = set.players.slice(0, set.n || 8).map(p => typeof p === 'string' ? 
 const me = store.get('device', '') || Math.random().toString(36).slice(2); store.set('device', me);
 let view0 = 'home', game = null, unit = store.get('unit', 'ppr'), roster = store.get('roster', []);   // Seite im Startbereich, gewähltes Spiel, Schnitt je Dart/Aufnahme, gespeicherte Spieler
 let db = null, assets = null, synced = false, saving = false, history = store.get('history', []);
-let mult = 'S', sel = -1, pad = ['keys', 'board', 'none'].includes(store.get('pad')) ? store.get('pad') : 'keys', voice = store.get('voice', false), keepShots = store.get('shots', false), unsure = {}, lastShot = {};
+let mult = 'S', sel = -1, pad = ['keys', 'board', 'none'].includes(store.get('pad')) ? store.get('pad') : 'keys', voice = store.get('voice', false), keepShots = store.get('shots', false), lastShot = {};
 
 /* Automatisch weiter: full = Sekunden nach voller Aufnahme, idle = Sekunden ohne neuen Dart (0 = aus) */
 let auto = { on: true, full: 5, idle: 30, ...store.get('auto', {}) }, mine = false, hold = false, reopened = false;   // mine: letzte Eingabe kam von diesem Gerät; hold: nach „Zurück“ erst wieder zählen, wenn etwas eingegeben wird
@@ -144,7 +144,7 @@ function startMatch(id, cfg = set) {
   if (P.every(p => p.bot !== undefined)) return toast('Mindestens ein Mensch muss mitspielen');
   if (cfg.order === 'random') P = E.shuffle([...P]);
   const last = store.get('last', {}); store.set('last', { ...last, id, cfg: JSON.parse(JSON.stringify({ ...set, ...cfg })) });
-  hold = reopened = false; unsure = {}; const c = id === 'cricket', x = id === 'x01';
+  hold = reopened = false; const c = id === 'cricket', x = id === 'x01';
   change({ auto, ...(on ? { online: { code: R.code, p: P.map(p => p.side) } } : {}), ...E.create({ type: id, start: x ? +cfg.start : 0, in: x ? cfg.in : 'S', out: x || id === 'checkout' ? (x ? cfg.out : 'D') : 'S', variant: c ? cfg.variant || 'std' : 'std', legs: x || c ? +cfg.legs : 1, sets: x || c ? +cfg.sets : 1, host: me,
     players: P.map((p, i) => p.bot !== undefined ? `Bot ${B.LEVELS[p.bot].avg}` : p.name.trim() || 'Spieler ' + (i + 1)), bots: Object.fromEntries(P.map((p, i) => [i, p.bot]).filter(([, b]) => b !== undefined)) }) });
 }
@@ -343,11 +343,13 @@ function render() {
   }).join('');
   const T = m.turns.length;
   const back = lastTurn(m, d);
-  $('chips').innerHTML = back ? `<button class="back" data-back="1"><b>${esc(back.d.P[back.d.cur].name)}: ${back.d.open.bust ? 'Bust' : back.d.open.darts.map(E.label).join('  ')}</b><span>Ändern</span></button>` : [0, 1, 2].map(i => { const c = o.darts[i]; return `<button data-i="${i}" class="${c ? (unsure[m.id + T + i] === c ? 'un' : '') : 'empty'} ${sel === i ? 'sel' : ''}" aria-label="Dart ${i + 1}${c ? ': ' + E.label(c) + ', ändern' : ''}" ${c ? '' : 'disabled'}>${c ? E.label(c) : i + 1}</button>`; }).join('');
+  $('chips').innerHTML = back ? `<button class="back" data-back="1"><b>${esc(back.d.P[back.d.cur].name)}: ${back.d.open.bust ? 'Bust' : back.d.open.darts.map(E.label).join('  ')}</b><span>Ändern</span></button>` : [0, 1, 2].map(i => { const c = o.darts[i]; return `<button data-i="${i}" class="${c ? (doubt(m, o, i) ? 'un' : '') : 'empty'} ${sel === i ? 'sel' : ''}" aria-label="Dart ${i + 1}${c ? ': ' + E.label(c) + ', ändern' : ''}" ${c ? '' : 'disabled'}>${c ? E.label(c) : i + 1}</button>`; }).join('');
   $('sum').textContent = o.bust ? 'Bust' : o.sum;
   const bot = isBot(m, d); const other = !gone && !owns(m, d.cur), off = other && away(m, d.cur), skip = off && R.role === 'host'; $('play').classList.toggle('watch', other); $('next').disabled = gone || other && !skip; $('next').className = o.full ? 'hot' : '';
-  $('hint').textContent = off ? `${d.P[d.cur].name} ist nicht verbunden${skip ? '. Warten oder mit „Weiter“ überspringen' : '. Das Spiel geht weiter, sobald die Verbindung steht'}` : other ? `${d.P[d.cur].name} wirft` : sel >= 0 ? `Dart ${sel + 1} ändern: richtiges Feld antippen` : o.bust ? 'Überworfen' : o.won ? 'Leg gewonnen' : o.darts.some((c, i) => unsure[m.id + T + i] === c) ? 'Schraffierter Dart liegt am Draht. Bitte prüfen' : bot ? 'Der Bot wirft' : (d.mode ? d.text : '') + (d.hint ? (d.mode ? ': ' : '') + d.hint.map(E.label).join('  ') : '');
+  $('hint').textContent = off ? `${d.P[d.cur].name} ist nicht verbunden${skip ? '. Warten oder mit „Weiter“ überspringen' : '. Das Spiel geht weiter, sobald die Verbindung steht'}` : other ? `${d.P[d.cur].name} wirft` : sel >= 0 ? `Dart ${sel + 1} ändern: richtiges Feld antippen` : o.bust ? 'Überworfen' : o.won ? 'Leg gewonnen' : o.darts.some((c, i) => doubt(m, o, i)) ? 'Schraffierter Dart liegt am Draht. Bitte prüfen' : bot ? 'Der Bot wirft' : (d.mode ? d.text : '') + (d.hint ? (d.mode ? ': ' : '') + d.hint.map(E.label).join('  ') : '');
   $('hint').className = $('hint').textContent ? '' : 'dim'; if (!$('hint').textContent && !gone) $('hint').textContent = $('info').textContent;
+  const q = !gone && !other && !bot && sel < 0 && !o.bust && !o.won && asks(m, o).find(x => x[2]);
+  if (q) { $('hint').className = 'ask'; $('hint').innerHTML = `<span>Dart ${q[0] + 1}:</span><button data-i="${q[0]}" data-c="${q[1]}">${E.label(q[1])}</button><span>oder</span><button data-i="${q[0]}" data-c="${q[2]}">${E.label(q[2])}</button><span>?</span>`; }
   const show = pad === 'none' && sel >= 0 ? 'keys' : pad;
   $('pad').hidden = show !== 'keys'; $('tap').hidden = show !== 'board'; $('camon').setAttribute('aria-pressed', !!stream); $('camon').textContent = stream ? 'Kamera an' : 'Kamera';
   document.querySelectorAll('#tools [data-p]').forEach(b => b.setAttribute('aria-pressed', b.dataset.p === pad)); botTick();
@@ -376,16 +378,27 @@ function botTick() {
   botT = setTimeout(() => { if (String(state.ts) !== k || !state.m) return; change(d.open.full ? E.next(m) : E.add(m, B.dart(m, m.bots[d.cur]))); }, (d.open.full ? 1600 : 900) + (m.host && m.host !== me ? 9000 : 0));
 }
 
+/* Kamera-Darts nah am Draht: stehen als m.ask im Spiel, damit auch das iPad nachfragen kann. a: [Dart, Feld, Nachbarfeld, sicher] */
+const FC = /^(M|[SD]B|[SDT]\d{1,2})$/, askOk = m => m.ask?.t === m.turns.length && Array.isArray(m.ask.a) ? m.ask.a.filter(Array.isArray) : [];
+const asks = (m, o) => askOk(m).filter(x => [0, 1, 2].includes(x[0]) && FC.test(x[1]) && (x[2] === null || FC.test(x[2])) && o.darts[x[0]] === x[1]);
+const doubt = (m, o, i) => asks(m, o).some(x => x[0] === i && !x[3]);
+const settle = (m, i, add) => ({ ...m, ask: { t: m.turns.length, a: [...askOk(m).filter(x => x[0] !== i), ...(add ? [add] : [])] } });
+$('hint').onclick = e => {
+  const b = e.target.closest('button'), m = state.m; if (!b || !m || !owns(m, E.derive(m).cur)) return;
+  const i = +b.dataset.i, was = E.derive(m).open.darts[i], c = b.dataset.c; if (was === undefined) return;
+  hold = false; report(m, i, was, c); change(settle(was === c ? m : E.replace(m, i, c), i));
+};
+
 function dart(c, info) {
   const m = state.m; if (!m) return false;
   if (isBot(m, E.derive(m))) { if (!info) toast('Der Bot ist dran'); return false; }
   if (!owns(m, E.derive(m).cur)) { if (!info) toast(E.derive(m).P[E.derive(m).cur].name + ' ist dran'); return false; }
   if (info) sel = -1;   // Kamera-Darts ersetzen nie einen ausgewählten Dart
-  if (sel >= 0) { const i = sel, was = E.derive(m).open.darts[i]; delete unsure[m.id + m.turns.length + i]; hold = false; report(m, i, was, c); change(E.replace(m, i, c)); return true; }
+  if (sel >= 0) { const i = sel, was = E.derive(m).open.darts[i]; hold = false; report(m, i, was, c); change(settle(E.replace(m, i, c), i)); return true; }
   const o = E.derive(m).open; if (o.full) { if (!info) toast('Erst „Weiter“ tippen'); return false; }
-  const k = m.id + m.turns.length + o.darts.length; delete unsure[k];
-  if (info) { if (!info.sure) unsure[k] = c; lastShot[k] = info; }
-  hold = false; change(E.add(m, c)); return true;
+  const n = o.darts.length, near = info && (!info.sure || info.alt && info.wire < 2.5);
+  if (info) lastShot[m.id + m.turns.length + n] = info;
+  const next = E.add(m, c); hold = false; change(near || askOk(m).length ? settle(next, n, near ? [n, c, info.alt || null, !!info.sure] : null) : next); return true;
 }
 $('pad').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
@@ -411,7 +424,7 @@ function lastTurn(m, d) {
 let autoKey = '', autoEnd = 0, autoAll = 1, autoT = 0, autoLast = 0, stuck = null;   // stuck: nach einem automatischen Wechsel stecken noch Darts im Board
 function autoTick(m, d) {
   const a = m?.auto || auto, o = d?.open, sec = !m || !a.on || hold || d.winner >= 0 || isBot(m, d) || !o.darts.length ? 0
-    : o.full || reopened ? Math.max(+a.full || 5, o.darts.some((c, i) => unsure[m.id + m.turns.length + i] === c) ? 12 : 0) : +a.idle || 0;
+    : o.full || reopened ? Math.max(+a.full || 5, o.darts.some((c, i) => doubt(m, o, i)) ? 12 : 0) : +a.idle || 0;
   const k = sec ? state.ts + ' ' + sec : ''; if (k === autoKey) return autoShow(); autoKey = k; clearInterval(autoT); autoAll = sec * 1000; autoLast = Date.now(); autoEnd = autoLast + autoAll; autoShow();
   if (k) autoT = setInterval(() => {
     const t = Date.now(), dt = t - autoLast; autoLast = t;
@@ -630,12 +643,24 @@ function note(e) {
   events.push(`${new Date().toISOString().slice(11, 19)} ${e.type} ${(e.darts || []).map(d => d.code + (d.sure ? '' : '?')).join('+')} ${Math.round(e.area || 0)}`); events = events.slice(-20);
   if (db && synced && Date.now() - lastDiag > 5000) { lastDiag = Date.now(); db.doc('diag/last').set({ date: Date.now(), video: size(), crop, eval: [tracker.w, tracker.h], zoom: zoomNow(), canZoom: !!track()?.getCapabilities?.().zoom, unrest: +(tracker.level || 0).toFixed(4), drift: +tracker.drift.toFixed(1), events }).catch(() => {}); }
 }
+/* iPhone verrutscht: Board selbst neu suchen, wenn keine Darts stecken. Das Ergebnis muss zur alten Lage passen, sonst stünde die 20 falsch. */
+let tried = 0;
+function realign() {
+  if (tracker.count || Date.now() - tried < 15000) return false; tried = Date.now();
+  const r = findBoard([0, 0, ...size()]); if (!r) return false;
+  const c = p => [0, 1].map(k => p.reduce((a, q) => a + q[k], 0) / 4), a = c(cal), b = c(r), R = Math.hypot(cal[0][0] - a[0], cal[0][1] - a[1]);
+  if (r.some((q, i) => Math.hypot(q[0] - b[0] - cal[i][0] + a[0], q[1] - b[1] - cal[i][1] + a[1]) > R * .3)) return false;
+  const [w, h] = size(); cal = r; store.set('cal', { w, h, pts: cal, zoom: zoomNow() }); makeTracker(); focusBoard(); camText('Das iPhone ist verrutscht. Das Board wurde neu ausgerichtet.'); return true;
+}
+$('isempty').onclick = () => { if (!tracker || !state.m) return toast('Erst ausrichten'); handle({ type: 'clear' }); tracker.reset(); camText('Board wird neu erfasst. Kurz nichts davor halten.'); };
 function handle(e) {
   const o = () => E.derive(state.m).open;
   if (e.type === 'ready') { stuck = null; marks = []; camText('Bereit. Wirf den ersten Dart.'); }
   else if (e.type === 'darts') {
+    if (!e.cleared && stuck?.full && tracker.count > 3 && e.darts.every(d => d.sure)) { e.cleared = true; tracker.count = e.darts.length; tracker.parts = tracker.parts.slice(-1); }   // mehr als 3 Darts stecken nie: das Ziehen wurde übersehen
+    if (e.cleared) { marks = []; if (stuck) stuck = null; else if (o().darts.length) nextTurn(); }
     if (stuck) { // nach dem automatischen Wechsel, aber vor dem Ziehen: gehört noch zur alten Aufnahme
-      if (stuck.full || stuck.ts !== state.ts) return camText('Bitte erst die Darts ziehen. Ist das Board schon leer, tippe auf „Ausrichten“.');
+      if (stuck.full || stuck.ts !== state.ts) return camText('Bitte erst die Darts ziehen. Ist das Board schon leer, tippe auf „Board ist leer“.');
       stuck = null; change({ ...state.m, turns: state.m.turns.slice(0, -1) });
     }
     const got = [];
@@ -644,7 +669,7 @@ function handle(e) {
   }
   else if (e.type === 'clear') { marks = []; if (stuck) stuck = null; else if (o().darts.length) nextTurn(); if (state.m) { const d = E.derive(state.m); camText('Board leer. ' + d.P[d.cur].name + (isBot(state.m, d) ? ' ist dran.' : ' wirft.')); } }
   else if (e.type === 'removed') camText('Darts werden gezogen.');
-  else if (e.type === 'blocked') camText(e.long ? 'Bild stark verändert. Steht jemand davor oder ist das iPhone verrutscht? Dann auf „Ausrichten“ tippen.' : 'Etwas verdeckt das Board.');
+  else if (e.type === 'blocked') { if (!e.long || !realign()) camText(e.long ? 'Bild stark verändert. Steht jemand davor? Ist das iPhone verrutscht, zieh die Darts und tippe auf „Ausrichten“.' : 'Etwas verdeckt das Board.'); }
   else if (e.type === 'unknown') camText('Änderung gesehen, aber kein Dart erkannt. Notfalls über Tasten eingeben.');
   else return;
   drawOver();

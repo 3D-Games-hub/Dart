@@ -256,6 +256,56 @@
     return { D, area: area / (PX * PX) };
   }
 
+  /* Wo liegt die Feldgrenze wirklich? Gleicht kleine Fehler der Ausrichtung aus: Im Bild des leeren Boards wird der Farbwechsel quer zum Draht gesucht. */
+  const RING = [6.35, 15.9, 99, 107, 162, 170];
+  function edge(rgb, at, span) { // at(s, k): Punkt s mm quer zur Grenze, k = -3..3 entlang; liefert die Verschiebung in mm oder null
+    const P = [], far = span * .6;
+    for (let s = -span; s <= span + .01; s += .5) { const c = [0, 0, 0]; let n = 0; for (let k = -3; k <= 3; k++) { const q = at(s, k), u = Math.round(q[0] * PX + HALF - .5), v = Math.round(q[1] * PX + HALF - .5); if (u < 0 || v < 0 || u >= S || v >= S) continue; const i = (v * S + u) * 3; c[0] += rgb[i]; c[1] += rgb[i + 1]; c[2] += rgb[i + 2]; n++; } if (!n) return null; P.push([s, c.map(x => x / n)]); }
+    const mean = f => { const L = P.filter(([s]) => f(s)), m = [0, 0, 0]; for (const [, c] of L) for (let i = 0; i < 3; i++) m[i] += c[i] / L.length; return m; };
+    const A = mean(s => s <= -far), B = mean(s => s >= far), d = B.map((v, i) => v - A[i]), dd = d.reduce((a, v) => a + v * v, 0); if (dd < 45 * 45) return null;
+    const q = P.map(([s, c]) => [s, Math.max(-.4, Math.min(1.4, c.reduce((a, v, i) => a + (v - A[i]) * d[i], 0) / dd))]);
+    let best = null; for (let z = -far; z <= far; z += .25) { let e = 0; for (const [s, v] of q) e += s < z ? v * v : (1 - v) ** 2; if (!best || e < best.e - 1e-9 || Math.abs(e - best.e) < 1e-9 && Math.abs(z) < Math.abs(best.z)) best = { e, z }; }
+    return best.e / q.length < .09 ? best.z : null;
+  }
+  function field(rgb, x, y) {
+    let r = Math.hypot(x, y), a = (Math.atan2(x, -y) * 180 / Math.PI + 360) % 360;
+    const rad = Math.PI / 180, aw = Math.round((a - 9) / 18) * 18 + 9, arc = (a - aw) * rad * r;
+    let b = RING[0]; for (const v of RING) if (Math.abs(v - r) < Math.abs(b - r)) b = v;
+    const lim = [0, ...RING, 999], i = lim.findIndex((v, j) => r >= v && r < lim[j + 1]), lo = lim[i] + 1.3, hi = Math.min(lim[i + 1] - 1.3, 175), dr = r - b;
+    let da = null, db = null;
+    if (r > 20 && r < 172 && Math.abs(arc) < 6) da = edge(rgb, (s, k) => { const q = Math.max(lo, Math.min(hi, r + k * 2)), [X, Y] = polar(q, aw); return [X + s * Math.cos(aw * rad), Y + s * Math.sin(aw * rad)]; }, Math.min(6, r * .15));
+    if (Math.abs(dr) < 5) { const c = Math.round(a / 18) * 18, w = Math.max(0, 9 - 2.5 / Math.max(b, 1) / rad); db = edge(rgb, (s, k) => polar(Math.max(0, b + s), b < 20 ? a + k * 5 : Math.max(c - w, Math.min(c + w, a + k * 2 / b / rad))), 4); }
+    if (da !== null) a -= da / r / rad; if (db !== null) r -= db;
+    const [X, Y] = polar(Math.max(0, r), a), o = score(X, Y); let alt = '', far = 99;   // alt: nächstes Nachbarfeld
+    for (let t = 0; t < 360; t += 15) for (const d of [1, 2, 3, 4]) { if (d >= far) continue; const q = polar(d, t), z = score(X + q[0], Y + q[1]); if (z.code !== o.code) { far = d; alt = z.code; } }
+    return { ...o, alt };
+  }
+
+  /* Feinausrichtung am leeren Board: an rund 160 Stellen die echte Grenze messen und die Abbildung daran anpassen */
+  function tune(H, w, h, data) {
+    const rad = Math.PI / 180;
+    for (let it = 0; it < 3; it++) {
+      const rgb = warp(makeWarp(H, w, h), data), L = [];
+      for (let i = 0; i < 20; i++) {
+        const a = i * 18 + 9, n = [Math.cos(a * rad), Math.sin(a * rad)], m = i * 18, q = [Math.sin(m * rad), -Math.cos(m * rad)];
+        for (const r0 of [45, 75, 125, 148]) { const p = polar(r0, a), d = edge(rgb, (s, k) => { const o = polar(r0 + k * 2, a); return [o[0] + s * n[0], o[1] + s * n[1]]; }, Math.min(6, r0 * .13)); if (d !== null) L.push([p, n, d]); }
+        for (const r0 of [99, 107, 162, 170]) { const p = polar(r0, m), d = edge(rgb, (s, k) => polar(r0 + s, m + k * 2), 4); if (d !== null) L.push([p, q, d]); }
+      }
+      if (L.length < 60) return H;
+      let x = null, use = L;
+      for (let t = 0; t < 3; t++) {
+        const A = Array.from({ length: 8 }, () => Array(8).fill(0)), B = Array(8).fill(0);
+        const row = ([[X, Y], [nx, ny]]) => { const u = X / 170, v = Y / 170; return [nx, nx * u, nx * v, ny, ny * u, ny * v, u * (nx * u + ny * v), v * (nx * u + ny * v)]; };
+        for (const e of use) { const g = row(e); for (let i = 0; i < 8; i++) { B[i] += g[i] * e[2]; for (let j = 0; j < 8; j++) A[i][j] += g[i] * g[j]; } }
+        for (let i = 0; i < 8; i++) A[i][i] += .01; x = solve(A, B); if (!x) return H;
+        const err = L.map(e => Math.abs(row(e).reduce((z, v, i) => z + v * x[i], 0) - e[2])), lim = Math.max(.6, 2.5 * [...err].sort((p, q) => p - q)[err.length >> 1]); use = L.filter((_, i) => err[i] < lim);
+      }
+      const N = fromPoints(CAL.map(([X, Y]) => { const u = X / 170, v = Y / 170, z = x[6] * u + x[7] * v; return map(H, X + x[0] + x[1] * u + x[2] * v + u * z, Y + x[3] + x[4] * u + x[5] * v + v * z); }));
+      if (!N || Math.max(...x.map(Math.abs)) > 12) return H; H = N; if (Math.max(...x.map(Math.abs)) < .15) break;
+    }
+    return H;
+  }
+
   const CELL = 4, C = S / CELL;
   function components(D, thr) {
     const cnt = new Uint8Array(C * C), lab = new Int16Array(C * C), out = [];
@@ -311,17 +361,20 @@
       e = ends(); if (!e) return null;
     }
     const w = []; for (let t = e[0] + 1; t < e[0] + 18; t += 2) w.push(width(t)); w.sort((a, b) => a - b);
-    const x = ox + co * e[0], y = oy + si * e[0];
-    return { x, y, len: e[1] - e[0], tipWidth: w[w.length >> 1], ox, oy, co, si, area: comp.area };
+    // Unschärfe verlängert die Spitze je nach Kontrast: Sie endet dort, wo noch der halbe Unterschied zu sehen ist
+    const lev = []; for (let t = e[0] + 1; t < e[0] + 4.5; t += .5) lev.push(slice(t, 1.5)); lev.sort((a, b) => a - b);
+    const half = Math.max(20, lev[lev.length >> 1] * .5); let t0 = e[0]; while (t0 < e[0] + 2.5 && slice(t0, 1.5) < half) t0 += .25;
+    const x = ox + co * t0, y = oy + si * t0;
+    return { x, y, len: e[1] - t0, tipWidth: w[w.length >> 1], ox, oy, co, si, area: comp.area };
   }
 
-  function detect(ref, cur, foot, max = 3, given, old) {
+  function detect(ref, cur, foot, max = 3, given, old, empty) {
     const { D, area } = given || diff(ref, cur), all = [];
     for (const c of components(D, 30).slice(0, 5)) {
       if (c.area < 110) break;
       if (c.area > 14000) continue;
       // Wackelt nur ein schon steckender Dart, liegt die Änderung überwiegend auf ihm
-      if (old) { let hit = 0; for (const k of c.cells) if (old[(((k / C) | 0) * CELL + 2) * S + (k % C) * CELL + 2] > 30) hit++; hit /= c.cells.length; if (hit > .6 || hit > .3 && c.area < 600) continue; }
+      if (old) { let hit = 0; for (const k of c.cells) if (old[(((k / C) | 0) * CELL + 2) * S + (k % C) * CELL + 2] > 30) hit++; hit /= c.cells.length; if (hit > .85 || hit > .6 && c.area < 900 || hit > .3 && c.area < 500) continue; }
       const d = findDart(D, c, foot);
       if (d) { d.mx = c.cells.reduce((a, k) => a + (k % C), 0) / c.cells.length * 2 + 1 - 230; d.my = c.cells.reduce((a, k) => a + ((k / C) | 0), 0) / c.cells.length * 2 + 1 - 230; all.push(d); }
     }
@@ -332,13 +385,16 @@
       if (t > 0 && t2 > 5 && t < 240 && s < 35) { b.gone = true; a.area += b.area; a.len = Math.max(a.len, t); }
     }
     const main = Math.max(0, ...good.filter(d => !d.gone).map(d => d.area));
-    const darts = good.filter(d => !d.gone && d.area >= main * .3).slice(0, max).map(d => {
-      const s = score(d.x, d.y);
-      return { ...d, code: s.code, wire: s.wire, sure: s.wire > 2 && d.len > 60 && d.tipWidth < 14 };
+    // Kein Dart: nur ein Strich an einer verschobenen Kante oder ein breiter Fleck wie eine Hand
+    const darts = good.filter(d => !d.gone && d.area >= main * .3 && d.area > d.len * 2.5 && d.area < d.len * 40).slice(0, max).map(d => {
+      const s = field((empty || ref).rgb, d.x, d.y);
+      return { ...d, code: s.code, alt: s.alt, wire: s.wire, sure: s.wire > 1.6 && d.len > 45 && d.tipWidth < 14 };
     });
     return { darts, area };
   }
 
+  // Liegt die Spitze d an einer gemerkten Dartfläche?
+  const near = (p, d) => p.some(i => Math.hypot((i % S + .5 - HALF) / PX - d.x, ((i / S | 0) + .5 - HALF) / PX - d.y) < 12);
   /* ---------- Ablauf: Ruhe, Bewegung, Dart, Board leer ---------- */
   class Tracker {
     constructor(pts, w, h, lens) {
@@ -365,50 +421,77 @@
       if (need) { this.moved = false; this.wait = this.since = 0; }
       return need;
     }
-    reset() { this.ref = this.clean = this.prev = null; this.count = this.blocked = this.calm = this.wait = this.since = 0; this.moved = true; this.hist = []; }
-    /* Entzerren und an der Referenz ausrichten */
-    take(data) {
-      let cur = warp(this.W, data); if (!this.ref) return cur;
-      let H = this.H, W = this.W; const start = this.fit(cur); let best = { cur, H, W, e: start };
-      for (const d of [6, 4, 2, 1]) {
-        let v = affineShift(this.ref.rgb, cur, d); if (!v) break; v = v.map(q => -q);
-        if (Math.max(...v.map(Math.abs)) > 24) break;
-        if (Math.max(...v.map(Math.abs)) < .15) break;
-        // Verschiebung in Pixeln -> Abbildung in Millimetern
-        const k = 1 / PX, r = 1 / HALF, a = 1 + v[1] * r, b = v[2] * r, c = v[4] * r, e = 1 + v[5] * r, tx = v[0] * k, ty = v[3] * k;
-        H = [H[0] * a + H[1] * c, H[0] * b + H[1] * e, H[0] * tx + H[1] * ty + H[2], H[3] * a + H[4] * c, H[3] * b + H[4] * e, H[3] * tx + H[4] * ty + H[5], H[6] * a + H[7] * c, H[6] * b + H[7] * e, H[6] * tx + H[7] * ty + H[8]];
-        W = makeWarp(H, this.w, this.h); cur = warp(W, data); const f = this.fit(cur); if (f < best.e) best = { cur, H, W, e: f };
+    reset() { this.ref = this.clean = this.prev = null; this.parts = []; this.pend = null; this.count = this.blocked = this.calm = this.wait = this.since = 0; this.moved = true; this.hist = []; }
+    /* Entzerren und an einem Vergleichsbild ausrichten */
+    align(data, ref, tries) {
+      let best = null;
+      for (const H0 of tries) {
+        let H = H0, W = makeWarp(H, this.w, this.h), cur = warp(W, data), e = this.fit(cur, ref); const first = e; if (!best || e < best.e * .97) best = { cur, H, W, e };
+        for (const d of [8, 5, 3, 2, 1, 1]) {
+          const v = affineShift(ref, cur, d)?.map(q => -q); if (!v) break; const m = Math.max(...v.map(Math.abs)); if (m > 30 || m < .15 && d < 3) break; if (m < .15) continue;
+          // Verschiebung in Pixeln -> Abbildung in Millimetern
+          const k = 1 / PX, r = 1 / HALF, a = 1 + v[1] * r, b = v[2] * r, c = v[4] * r, f = 1 + v[5] * r, tx = v[0] * k, ty = v[3] * k;
+          H = [H[0] * a + H[1] * c, H[0] * b + H[1] * f, H[0] * tx + H[1] * ty + H[2], H[3] * a + H[4] * c, H[3] * b + H[4] * f, H[3] * tx + H[4] * ty + H[5], H[6] * a + H[7] * c, H[6] * b + H[7] * f, H[6] * tx + H[7] * ty + H[8]];
+          W = makeWarp(H, this.w, this.h); cur = warp(W, data); e = this.fit(cur, ref); if (e < best.e && e < first * .97) best = { cur, H, W, e }; else if (e > best.e * 1.5) break;
+        }
       }
-      if (best.e < start * .97) { this.H = best.H; this.W = best.W; }
-      else best.cur = warp(this.W, data);
-      const o = map(this.H0, 0, 0), n = map(this.H, 0, 0); this.drift = Math.hypot(o[0] - n[0], o[1] - n[1]);
-      return best.cur;
+      return best;
     }
-    fit(cur) { let s = 0, n = 0; const r = this.ref.rgb; for (let i = 1; i < cur.length; i += 3 * 37) if (cur[i] && r[i]) { s += Math.min(40, Math.abs(cur[i] - r[i])); n++; } return s / (n || 1); }
+    take(data) {
+      if (!this.ref) return warp(this.W, data);
+      const b = this.align(data, this.ref.rgb, [this.H]); this.H = b.H; this.W = b.W; this.e = b.e;
+      const o = map(this.H0, 0, 0), n = map(this.H, 0, 0); this.drift = Math.hypot(o[0] - n[0], o[1] - n[1]);
+      return b.cur;
+    }
+    fit(cur, r) { let s = 0, n = 0; for (let i = 1; i < cur.length; i += 3 * 37) if (cur[i] && r[i]) { s += Math.min(40, Math.abs(cur[i] - r[i])); n++; } return s / (n || 1); }
+    /* Steckende Darts, die in diesem Bild nicht mehr zu sehen sind: An ihrer Stelle sieht es wieder aus wie auf dem leeren Board */
+    pulled(d) { return this.parts.filter(p => { let n = 0; for (const i of p) if (d[i] <= 30) n++; return n > p.length * .8; }); }
+    remember(D, n) { // Fläche der neuen Darts merken
+      const p = []; for (const c of components(D, 30).slice(0, n + 1)) if (c.area >= 110) for (const k of c.cells) { const o = ((k / C) | 0) * CELL * S + (k % C) * CELL; for (const q of [S + 1, 3 * S + 2]) if (D[o + q] > 30) p.push(o + q); }
+      if (p.length) this.parts.push(p);
+    }
+    empty(cur) { this.ref = this.clean = prepare(cur); this.count = this.blocked = 0; this.parts = []; this.pend = null; }
     process(data) {
-      const cur = this.take(data);
-      if (!this.ref) { this.ref = this.clean = prepare(cur); this.count = 0; return { type: 'ready' }; }
-      const df = diff(this.ref, cur);
+      if (!this.ref) { this.H = this.H0 = tune(this.H, this.w, this.h, data); this.W = makeWarp(this.H, this.w, this.h); this.empty(warp(this.W, data)); return { type: 'ready' }; }
+      if (this.count) { // Sind alle Darts gezogen? Dabei kann sich das Board etwas gedreht haben, also eigens am leeren Board ausrichten.
+        const b = this.align(data, this.clean.rgb, [this.H]), c = diff(this.clean, b.cur), gone = this.pulled(c.D);
+        const all = this.parts.flat(), back = all.length ? all.filter(i => c.D[i] <= 30).length / all.length : 0;   // Anteil der Dartflächen, auf denen wieder Board zu sehen ist
+        if (c.area < 170 || back > .6 && c.area < 9000 && (gone.length === this.parts.length || c.area < 1500 && !detect(this.clean, b.cur, this.foot, 3, c, null, this.clean).darts.some(d => d.len > 45 && d.tipWidth < 16 && this.parts.some(p => !gone.includes(p) && near(p, d))))) {
+          const use = () => { this.H = b.H; this.W = b.W; };
+          if (c.area < 170) { use(); this.empty(b.cur); return { type: 'clear' }; }
+          const old = this.pend, d = old && diff(old, b.cur), dart = (ref, df) => detect(ref, b.cur, this.foot, 3, df, null, this.clean).darts.filter(d => d.len > 45 && d.tipWidth < 16 && d.area > 300);
+          const next = (ref, darts, df) => { // schon der nächste Dart: das Ziehen dazwischen war nicht zu sehen
+            use(); this.empty(ref.rgb); this.ref = prepare(b.cur); this.count = darts.length; this.remember(df.D, darts.length); return { type: 'darts', cleared: true, darts, before: ref.rgb, after: b.cur, area: df.area };
+          };
+          const big = components(c.D, 30)[0]?.area || 0;
+          if (big < 600) { use(); this.empty(b.cur); return { type: 'clear' }; }   // nur Löcher, Schatten, Kanten
+          if (d) { // der Rest war vorhin schon so: dann ist es anderes Licht und kein Dart
+            if (d.area < 400) { use(); this.empty(b.cur); return { type: 'clear' }; }
+            const g = d.area < 9000 ? dart(old, d) : []; if (g.length === 1) return next(old, g, d);
+          } else { const g = dart(this.clean, c); if (g.length === 1 && g[0].sure && c.area < g[0].area * 1.15 && g[0].area > 600) return next(this.clean, g, c); }
+          this.pend = prepare(b.cur); this.wait = 20;
+          return { type: 'blocked', long: false };
+        }
+      }
+      this.pend = null;
+      const cur = this.take(data), df = diff(this.ref, cur);
       if (this.count) {
-        const c = diff(this.clean, cur);
-        if (c.area < 170) { this.ref = this.clean = prepare(cur); this.count = 0; this.blocked = 0; return { type: 'clear' }; }
-        if (df.area >= 110 && c.area < df.area * .9 && !this.grew(cur)) { this.ref = prepare(cur); this.blocked = 0; return { type: 'removed' }; }
+        const c = diff(this.clean, cur), gone = this.pulled(c.D);
+        if (gone.length && c.area < 9000) { this.parts = this.parts.filter(p => !gone.includes(p)); this.ref = prepare(cur); this.blocked = 0; return { type: 'removed' }; }
       }
       if (df.area < 110) { this.ref = prepare(cur); if (!this.count) this.clean = this.ref; this.blocked = 0; return { type: 'none' }; }
       if (df.area > 26000) { this.blocked++; return { type: 'blocked', long: this.blocked > 3 }; }
-      const before = this.ref.rgb, old = this.count ? diff(this.clean, this.ref.rgb).D : null, r = detect(this.ref, cur, this.foot, 3, df, old);
+      const before = this.ref.rgb, old = this.count ? diff(this.clean, this.ref.rgb).D : null, r = detect(this.ref, cur, this.foot, 3, df, old, this.clean);
       if (!r.darts.length) {
         this.blocked++;
         if (df.area < 900 || this.blocked > 3 && df.area < 3000) { this.ref = prepare(cur); if (!this.count) this.clean = this.ref; this.blocked = 0; }
         return { type: 'unknown', area: df.area, long: this.blocked > 3 };
       }
-      this.blocked = 0; this.ref = prepare(cur); this.count += r.darts.length;
+      this.blocked = 0; this.ref = prepare(cur); this.count += r.darts.length; this.remember(df.D, r.darts.length);
       return { type: 'darts', darts: r.darts, before, after: cur, area: df.area };
     }
-    // true, wenn gegenüber dem leeren Board mehr zu sehen ist als vorher
-    grew(cur) { return diff(this.clean, cur).area > diff(this.clean, this.ref.rgb).area; }
   }
 
-  const api = { ORDER, R, CAL, S, PX, HALF, polar, homography, map, fromPoints, cameraFoot, score, autoCalibrate, refine, makeWarp, warp, prepare, diff, detect, affineShift, Tracker };
+  const api = { ORDER, R, CAL, S, PX, HALF, polar, homography, map, fromPoints, cameraFoot, score, field, tune, autoCalibrate, refine, makeWarp, warp, prepare, diff, detect, affineShift, Tracker };
   if (typeof module !== 'undefined') module.exports = api; else root.Vision = api;
 })(this);
